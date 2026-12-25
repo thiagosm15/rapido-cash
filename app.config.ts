@@ -2,11 +2,11 @@
 import "./scripts/load-env.js";
 import type { ExpoConfig } from "expo/config";
 
-// Bundle ID format: space.manus.<project_name_dots>.<timestamp>
-// e.g., "my-app" created at 2024-01-15 10:30:45 -> "space.manus.my.app.t20240115103045"
-// Bundle ID can only contain letters, numbers, and dots
+// Android/iOS package identifier chosen for this app.
+// It must remain unchanged after the first Play Store release.
+// Bundle ID can only contain lowercase letters, numbers, and dots.
 // Android requires each dot-separated segment to start with a letter
-const rawBundleId = "space.manus.terminal.t035098820858055";
+const rawBundleId = "com.rapidocash.app";
 const bundleId =
   rawBundleId
     .replace(/[-_]/g, ".") // Replace hyphens/underscores with dots
@@ -21,10 +21,8 @@ const bundleId =
       return /^[a-zA-Z]/.test(segment) ? segment : "x" + segment;
     })
     .join(".") || "space.manus.app";
-// Extract timestamp from bundle ID and prefix with "manus" for deep link scheme
-// e.g., "space.manus.my.app.t20240115103045" -> "manus20240115103045"
-const timestamp = bundleId.split(".").pop()?.replace(/^t/, "") ?? "";
-const schemeFromBundleId = `manus${timestamp}`;
+// Derive a unique app deep-link scheme from the full package identifier.
+const schemeFromBundleId = `manus${bundleId.replace(/\./g, "")}`;
 
 const env = {
   // App branding - update these values directly (do not use env vars)
