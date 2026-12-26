@@ -1,7 +1,9 @@
 import QRCode from "qrcode";
 import { Ionicons } from "@expo/vector-icons";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
+  Linking,
+  Platform,
   Pressable,
   ScrollView,
   StyleProp,
@@ -14,9 +16,10 @@ import {
 } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
+import * as IntentLauncher from "expo-intent-launcher";
 
 type IconName = keyof typeof Ionicons.glyphMap;
-type ScreenName = "home" | "receive" | "pix" | "cash" | "receipt" | "goal" | "split" | "history" | "settings";
+type ScreenName = "home" | "receive" | "pix" | "cash" | "receipt" | "goal" | "split" | "history" | "settings" | "accessibility";
 
 const COLORS = {
   ink: "#080A09",
@@ -36,7 +39,7 @@ const COLORS = {
   red: "#F56B6B",
 };
 
-const rideAmount = 42.5;
+let rideAmount = 42.5;
 const driverName = "Thiago Morais";
 const dateLabel = "25 de dezembro de 2026, 18:05";
 const pixPayload = "00020126580014br.gov.bcb.pix0136terminal-rapido-checker520400005303986540542.505802BR5925THIAGO MORAIS6009SAO PAULO62140510TERMINAL6304";
@@ -73,7 +76,7 @@ const Brand = () => (
   <View style={styles.brandRow}>
     <View style={styles.brandMark}><Text style={styles.brandMarkText}>T</Text></View>
     <View>
-      <Text style={styles.brandName}>Terminal</Text>
+      <Text style={styles.brandName}>Rápido Cash</Text>
       <Text style={styles.brandCaption}>caixa de bordo</Text>
     </View>
   </View>
@@ -285,17 +288,40 @@ const HistoryScreen = () => (
   </ScrollView>
 );
 
-const SettingsScreen = () => {
+const AccessibilityScreen = ({ go }: { go: (screen: ScreenName) => void }) => {
+  const [consented, setConsented] = useState(false);
+  const openAccessibilitySettings = async () => {
+    if (Platform.OS === "android") {
+      await IntentLauncher.startActivityAsync(IntentLauncher.ActivityAction.ACCESSIBILITY_SETTINGS);
+    }
+  };
+
+  return (
+    <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+      <Header title="Leitura automática" subtitle="Ative somente se quiser usar esse recurso" onBack={() => go("settings")} />
+      <View style={styles.accessibilityHero}><View style={styles.accessibilityIcon}><Icon name="eye-outline" size={28} color={COLORS.green} /></View><Text style={styles.accessibilityTitle}>Permissão de acessibilidade</Text><Text style={styles.accessibilityIntro}>O Rápido Cash pode ler apenas o valor final exibido no aplicativo de motorista que você escolher, depois que você autorizar o serviço no Android.</Text></View>
+      <Card style={styles.accessibilityCard}><Text style={styles.accessibilityCardTitle}>O que será lido</Text><View style={styles.accessibilityBullet}><Icon name="checkmark-circle-outline" size={17} color={COLORS.green} /><Text style={styles.accessibilityBulletText}>Somente o texto do valor final da corrida.</Text></View><View style={styles.accessibilityBullet}><Icon name="checkmark-circle-outline" size={17} color={COLORS.green} /><Text style={styles.accessibilityBulletText}>Apenas para preencher a cobrança Pix automaticamente.</Text></View><View style={styles.accessibilityBullet}><Icon name="close-circle-outline" size={17} color={COLORS.red} /><Text style={styles.accessibilityBulletText}>Não lê mensagens, contatos, localização, senhas ou outros conteúdos.</Text></View></Card>
+      <Card style={styles.accessibilityCard}><Text style={styles.accessibilityCardTitle}>Você continua no controle</Text><Text style={styles.accessibilityBody}>O serviço só funciona depois do seu consentimento e da ativação manual nas configurações de Acessibilidade do Android. Para desligar, abra Configurações → Acessibilidade → Rápido Cash e desative o serviço.</Text></Card>
+      <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: consented }} onPress={() => setConsented((value) => !value)} style={styles.consentRow}><View style={[styles.checkbox, consented && styles.checkboxChecked]}>{consented ? <Icon name="checkmark" size={15} color={COLORS.ink} /> : null}</View><Text style={styles.consentText}>Li e concordo com essa leitura limitada do valor final da corrida.</Text></Pressable>
+      <Button label="Continuar para ativar" icon="settings-outline" onPress={openAccessibilitySettings} disabled={!consented} />
+      {Platform.OS !== "android" ? <Text style={styles.centerHint}>A ativação do serviço está disponível somente na build Android.</Text> : null}
+    </ScrollView>
+  );
+};
+
+const SettingsScreen = ({ go }: { go: (screen: ScreenName) => void }) => {
   const [connected, setConnected] = useState(false);
   const [workApps, setWorkApps] = useState<Record<string, boolean>>({ 99: true, RapidoCar: true, "LOG Urbano": true, MooveCar: false, "Urbano Norte": false, "Te Levo": false, Particular: true });
   return (
     <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
-      <Header title="Ajustes" subtitle="Deixe o Terminal com a sua rotina" />
+      <Header title="Ajustes" subtitle="Deixe o Rápido Cash com a sua rotina" />
       <Text style={styles.sectionTitle}>Conta para receber</Text>
       <Card style={styles.mpCard}><View style={styles.mpBrand}><View style={styles.mpLogo}><Text style={styles.mpLogoText}>M</Text></View><View><Text style={styles.mpTitle}>Mercado Pago</Text><Text style={styles.mpSubtitle}>{connected ? "Conta conectada" : "Conecte sua conta para receber"}</Text></View></View><View style={[styles.connectedBadge, connected && styles.connectedBadgeOn]}><View style={[styles.connectedDot, connected && styles.connectedDotOn]} /><Text style={[styles.connectedText, connected && styles.connectedTextOn]}>{connected ? "Conectada" : "Não conectada"}</Text></View><Button label={connected ? "Conta conectada" : "Conectar conta do Mercado Pago"} icon={connected ? "checkmark-circle-outline" : "link-outline"} onPress={() => setConnected(true)} variant={connected ? "secondary" : "primary"} /></Card>
+      <Text style={styles.sectionTitle}>Automação da cobrança</Text>
+      <Pressable onPress={() => go("accessibility")} style={({ pressed }) => [styles.accessibilitySetting, pressed && styles.pressed]}><View style={styles.accessibilitySettingIcon}><Icon name="eye-outline" size={21} color={COLORS.green} /></View><View style={styles.accessibilitySettingCopy}><Text style={styles.accessibilitySettingTitle}>Leitura automática da corrida</Text><Text style={styles.accessibilitySettingSubtitle}>Ler o valor final e abrir o Pix sozinho</Text></View><Icon name="chevron-forward" size={19} color={COLORS.muted} /></Pressable>
       <Text style={styles.sectionTitle}>Aplicativos em que trabalho</Text>
       <Card style={styles.appsSettings}>{apps.map((app) => <View key={app.name} style={styles.appSettingRow}><View style={[styles.settingDot, { backgroundColor: app.color }]} /><Text style={styles.appSettingName}>{app.name}</Text><Toggle value={Boolean(workApps[app.name])} onPress={() => setWorkApps((current) => ({ ...current, [app.name]: !current[app.name] }))} /></View>)}</Card>
-      <Card style={styles.settingsNote}><Icon name="lock-closed-outline" size={16} color={COLORS.muted} /><Text style={styles.settingsNoteText}>Sua autorização do Mercado Pago é usada somente para gerar cobranças Pix no Terminal.</Text></Card>
+      <Card style={styles.settingsNote}><Icon name="lock-closed-outline" size={16} color={COLORS.muted} /><Text style={styles.settingsNoteText}>Sua autorização do Mercado Pago é usada somente para gerar cobranças Pix no Rápido Cash.</Text></Card>
     </ScrollView>
   );
 };
@@ -304,6 +330,25 @@ export default function HomeScreen() {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const [screen, setScreen] = useState<ScreenName>("home");
+  const [, refreshAfterCapture] = useState(0);
+  useEffect(() => {
+    const handleCaptureUrl = (url: string | null | undefined) => {
+      if (!url) return;
+      try {
+        const parsed = new URL(url);
+        const amount = Number(parsed.searchParams.get("amount"));
+        if (!Number.isFinite(amount) || amount <= 0) return;
+        rideAmount = amount;
+        refreshAfterCapture((value) => value + 1);
+        setScreen("receive");
+      } catch {
+        // Ignore unrelated deep links.
+      }
+    };
+    Linking.getInitialURL().then(handleCaptureUrl).catch(() => undefined);
+    const subscription = Linking.addEventListener("url", ({ url }) => handleCaptureUrl(url));
+    return () => subscription.remove();
+  }, []);
   const isFlow = !["home", "history", "goal", "settings"].includes(screen);
   const go = (next: ScreenName) => setScreen(next);
   const renderScreen = () => {
@@ -315,7 +360,8 @@ export default function HomeScreen() {
       case "goal": return <GoalScreen go={go} />;
       case "split": return <SplitScreen go={go} />;
       case "history": return <HistoryScreen />;
-      case "settings": return <SettingsScreen />;
+      case "settings": return <SettingsScreen go={go} />;
+      case "accessibility": return <AccessibilityScreen go={go} />;
       default: return <HomeDashboard go={go} />;
     }
   };
@@ -523,4 +569,22 @@ const styles = StyleSheet.create({
   toggleThumbOn: { backgroundColor: COLORS.ink, alignSelf: "flex-end" },
   settingsNote: { flexDirection: "row", gap: 8, alignItems: "flex-start", paddingVertical: 13 },
   settingsNoteText: { color: COLORS.muted, fontSize: 11, lineHeight: 16, flex: 1 },
+  accessibilitySetting: { minHeight: 72, borderRadius: 19, borderWidth: 1, borderColor: COLORS.greenLine, backgroundColor: COLORS.greenSoft, padding: 13, flexDirection: "row", alignItems: "center", gap: 11 },
+  accessibilitySettingIcon: { width: 42, height: 42, borderRadius: 14, backgroundColor: "#1B4428", alignItems: "center", justifyContent: "center" },
+  accessibilitySettingCopy: { flex: 1, gap: 4 },
+  accessibilitySettingTitle: { color: COLORS.text, fontSize: 13, fontWeight: "800" },
+  accessibilitySettingSubtitle: { color: "#9AC5A5", fontSize: 11 },
+  accessibilityHero: { alignItems: "center", gap: 10, paddingVertical: 6 },
+  accessibilityIcon: { width: 64, height: 64, borderRadius: 21, backgroundColor: COLORS.greenSoft, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: COLORS.greenLine },
+  accessibilityTitle: { color: COLORS.text, fontSize: 22, fontWeight: "900", textAlign: "center" },
+  accessibilityIntro: { color: COLORS.muted, fontSize: 13, lineHeight: 20, textAlign: "center", maxWidth: 330 },
+  accessibilityCard: { gap: 12 },
+  accessibilityCardTitle: { color: COLORS.text, fontSize: 14, fontWeight: "800" },
+  accessibilityBullet: { flexDirection: "row", alignItems: "flex-start", gap: 8 },
+  accessibilityBulletText: { color: COLORS.muted, fontSize: 12, lineHeight: 18, flex: 1 },
+  accessibilityBody: { color: COLORS.muted, fontSize: 12, lineHeight: 19 },
+  consentRow: { flexDirection: "row", alignItems: "flex-start", gap: 10, paddingHorizontal: 2 },
+  checkbox: { width: 22, height: 22, borderRadius: 7, borderWidth: 1, borderColor: COLORS.greenLine, backgroundColor: COLORS.panel, alignItems: "center", justifyContent: "center" },
+  checkboxChecked: { backgroundColor: COLORS.green, borderColor: COLORS.green },
+  consentText: { color: COLORS.text, fontSize: 12, lineHeight: 18, flex: 1 },
 });

@@ -6,6 +6,8 @@
 - A experiência principal vive em `app/(tabs)/index.tsx`, com roteamento de telas internas controlado por estado local para manter o fluxo de cobrança rápido e sem transições profundas.
 - A navegação persistente tem quatro destinos: Início, Histórico, Meta e Ajustes. Receber corrida, QR Code, Dinheiro, Troco, Recibo e Cobrança dividida são estados de fluxo acessados pelo Início.
 - A primeira versão usa dados locais demonstrativos e uma matriz QR visual derivada do payload Pix exibido. O ponto de integração de produção é a autorização OAuth oficial do Mercado Pago no servidor, sem segredos no bundle nativo.
+- O Android usa o config plugin `plugins/withRapidocashAccessibility.js` para gerar um `AccessibilityService` restrito a eventos de janela/conteúdo e marcadores de finalização. O serviço extrai apenas um valor monetário, evita gestos e abre o deep link `manuscomrapidocashapp://capture?amount=...`; o listener do app encaminha essa captura para a tela de recebimento.
+- Como a Accessibility API é regulada pela Google Play, o produto mantém divulgação em destaque, consentimento acionável, ativação manual e instruções de desligamento. A declaração de política da Play Console e a validação em um APK Android real são obrigatórias antes da distribuição.
 - Os listeners `api` e `metro` do template continuam sendo gerenciados pela plataforma nas portas fixas 3000 e 8081.
 
 ## Design

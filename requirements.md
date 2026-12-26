@@ -24,6 +24,14 @@ Aplicativo móvel em português brasileiro para motorista de aplicativo cobrar c
 - Usar português brasileiro com acentos corretos.
 - Não prometer abertura do Point Tap com valor inserido enquanto a confirmação oficial não existir.
 
+## Fluxo Android de leitura automática
+
+- Depois que o motorista finaliza a corrida no aplicativo de origem, o serviço nativo Android observa somente eventos de conteúdo/finalização e procura o texto do valor final.
+- Ao encontrar um valor válido em um contexto de finalização, o serviço abre o Rápido Cash por deep link e preenche o valor na tela de recebimento Pix.
+- O serviço não executa cliques, gestos ou decisões autônomas e não deve capturar mensagens, contatos, localização, senhas ou conteúdo não relacionado ao valor final.
+- Antes da ativação, o app exibe uma divulgação em destaque explicando o que é lido, a finalidade, o que não é lido e como desligar em Configurações → Acessibilidade → Rápido Cash. O usuário precisa marcar o consentimento e habilitar o serviço manualmente no Android.
+- A implementação usa um config plugin Expo que gera o `AccessibilityService`, seu manifesto e o XML de configuração durante o prebuild Android. A publicação exige declaração específica da Accessibility API na Play Console e pode ser recusada pela política da Google Play.
+
 ## Critérios de experiência
 
 - Layout responsivo e confortável em portrait.
