@@ -88,6 +88,21 @@ function configuredLocalExpoWebOrigins(): Set<string> {
   return origins;
 }
 
+/**
+ * Same-origin requests (e.g. the /admin panel on the published domain) are always allowed:
+ * the browser reports the very host it is talking to, so this cannot be abused by other sites.
+ */
+function isSameOriginAsRequest(origin: string, hostHeader: string | undefined): boolean {
+  const host = hostHeader?.trim().toLowerCase();
+  if (!host) return false;
+  try {
+    const url = new URL(origin);
+    return url.host.toLowerCase() === host;
+  } catch {
+    return false;
+  }
+}
+
 export function createCorsMiddleware(
   allowedOrigins = trustedExpoWebOrigins(),
   localApiRequest = (hostname: string) => isLoopbackApiHost(hostname),
@@ -101,6 +116,23 @@ export function createCorsMiddleware(
       next();
       return;
     }
+
+    if (isSameOriginAsRequest(origin, req.headers.host) && isSafeCredentialedCorsOrigin(origin)) {
+      res.header("Access-Control-Allow-Origin", origin);
+      res.header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
+      res.header(
+        "Access-Control-Allow-Headers",
+        "Content-Type, Accept, Authorization, X-Requested-With",
+      );
+      res.header("Access-Control-Allow-Credentials", "true");
+      if (req.method === "OPTIONS") {
+        res.sendStatus(204);
+        return;
+      }
+      next();
+      return;
+    }
+
     let candidates = allowedOrigins;
     if (originHasLoopbackHostname(origin)) {
       candidates = localApiRequest(req.hostname) ? configuredLocalExpoWebOrigins() : new Set();

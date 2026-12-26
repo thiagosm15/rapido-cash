@@ -188,6 +188,36 @@ describe("Mobile API origin and cookie isolation", () => {
     }
   });
 
+  it("allows same-origin requests (admin panel on the published domain) and rejects foreign origins", async () => {
+    const http = await import("node:http");
+    const base = await testServer(false);
+    const { port } = new URL(base);
+    const host = "terminal-example.manus.space";
+    const post = (origin: string) =>
+      new Promise<{ status: number; allowOrigin: string | undefined; body: string }>((resolve, reject) => {
+        const req = http.request(
+          { host: "127.0.0.1", port: Number(port), path: "/write", method: "POST", headers: { Origin: origin, Host: host } },
+          (res) => {
+            let body = "";
+            res.on("data", (chunk) => (body += chunk));
+            res.on("end", () =>
+              resolve({ status: res.statusCode ?? 0, allowOrigin: res.headers["access-control-allow-origin"], body }),
+            );
+          },
+        );
+        req.on("error", reject);
+        req.end();
+      });
+
+    const sameOrigin = await post(`https://${host}`);
+    expect(sameOrigin.status).toBe(200);
+    expect(sameOrigin.allowOrigin).toBe(`https://${host}`);
+
+    const foreign = await post("https://evil.example");
+    expect(foreign.status).toBe(403);
+    expect(JSON.parse(foreign.body)).toEqual({ error: "origin_not_allowed" });
+  });
+
   it("keeps native no-Origin requests separate", async () => {
     const base = await testServer();
     const native = await fetch(`${base}/write`, { method: "POST" });
