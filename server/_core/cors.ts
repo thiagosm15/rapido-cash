@@ -1,5 +1,6 @@
 import type { RequestHandler } from "express";
 import { BlockList, isIP } from "node:net";
+import { getPublicApiBaseUrl } from "../mercadopago/config";
 
 const LOOPBACK_IPS = new BlockList();
 LOOPBACK_IPS.addSubnet("127.0.0.0", 8, "ipv4");
@@ -91,13 +92,34 @@ function configuredLocalExpoWebOrigins(): Set<string> {
 /**
  * Same-origin requests (e.g. the /admin panel on the published domain) are always allowed:
  * the browser reports the very host it is talking to, so this cannot be abused by other sites.
+ * Behind the platform proxy the internal Host may differ, so the forwarded host and the
+ * configured public domain are also accepted.
  */
-function isSameOriginAsRequest(origin: string, hostHeader: string | undefined): boolean {
-  const host = hostHeader?.trim().toLowerCase();
-  if (!host) return false;
+function publicOriginHost(): string | null {
   try {
-    const url = new URL(origin);
-    return url.host.toLowerCase() === host;
+    return new URL(getPublicApiBaseUrl()).host.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+function isSameOriginAsRequest(
+  origin: string,
+  reqHost: string | undefined,
+  forwardedHost: string | undefined,
+): boolean {
+  const hosts = new Set<string>();
+  const direct = reqHost?.trim().toLowerCase();
+  if (direct) hosts.add(direct);
+  for (const entry of (forwardedHost ?? "").split(",")) {
+    const host = entry.trim().toLowerCase();
+    if (host) hosts.add(host);
+  }
+  const publicHost = publicOriginHost();
+  if (publicHost) hosts.add(publicHost);
+
+  try {
+    return hosts.has(new URL(origin).host.toLowerCase());
   } catch {
     return false;
   }
@@ -117,7 +139,15 @@ export function createCorsMiddleware(
       return;
     }
 
-    if (isSameOriginAsRequest(origin, req.headers.host) && isSafeCredentialedCorsOrigin(origin)) {
+    const forwardedHostHeader = req.headers["x-forwarded-host"];
+    const forwardedHost = Array.isArray(forwardedHostHeader)
+      ? forwardedHostHeader.join(",")
+      : forwardedHostHeader;
+
+    if (
+      isSameOriginAsRequest(origin, req.headers.host, forwardedHost) &&
+      isSafeCredentialedCorsOrigin(origin)
+    ) {
       res.header("Access-Control-Allow-Origin", origin);
       res.header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
       res.header(

@@ -213,6 +213,14 @@ describe("Mobile API origin and cookie isolation", () => {
     expect(sameOrigin.status).toBe(200);
     expect(sameOrigin.allowOrigin).toBe(`https://${host}`);
 
+    // Behind the platform proxy the Origin can be the published domain while Host is internal.
+    const published = await fetch(`${base}/write`, {
+      method: "POST",
+      headers: { Origin: "https://terminal-uqstoze4.manus.space" },
+    });
+    expect(published.status).toBe(200);
+    expect(published.headers.get("access-control-allow-origin")).toBe("https://terminal-uqstoze4.manus.space");
+
     const foreign = await post("https://evil.example");
     expect(foreign.status).toBe(403);
     expect(JSON.parse(foreign.body)).toEqual({ error: "origin_not_allowed" });
