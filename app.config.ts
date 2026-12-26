@@ -62,7 +62,7 @@ const config: ExpoConfig & { logoUrl: string } = {
   slug: env.appSlug,
   version: "1.0.0",
   extra: publicRuntime,
-  logoUrl: env.logoUrl,
+  logoUrl: "./assets/images/rapidocash-logo.png",
   orientation: "portrait",
   icon: "./assets/images/icon.png",
   scheme: env.scheme,
@@ -76,7 +76,7 @@ const config: ExpoConfig & { logoUrl: string } = {
   },
   android: {
     adaptiveIcon: {
-      backgroundColor: "#E6F4FE",
+      backgroundColor: "#080A09",
       foregroundImage: "./assets/images/android-icon-foreground.png",
       backgroundImage: "./assets/images/android-icon-background.png",
       monochromeImage: "./assets/images/android-icon-monochrome.png",
@@ -126,9 +126,9 @@ const config: ExpoConfig & { logoUrl: string } = {
         image: "./assets/images/splash-icon.png",
         imageWidth: 200,
         resizeMode: "contain",
-        backgroundColor: "#ffffff",
+        backgroundColor: "#080A09",
         dark: {
-          backgroundColor: "#000000",
+          backgroundColor: "#080A09",
         },
       },
     ],

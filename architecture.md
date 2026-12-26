@@ -1,58 +1,36 @@
-# Terminal — arquitetura e design
+# Rápido Cash — arquitetura e design
 
 ## Arquitetura
 
-- Stack fixa: Expo Router, React Native, TypeScript e NativeWind do starter Mobile Dev.
-- A experiência principal vive em `app/(tabs)/index.tsx`, com roteamento de telas internas controlado por estado local para manter o fluxo de cobrança rápido e sem transições profundas.
-- A navegação persistente tem quatro destinos: Início, Histórico, Meta e Ajustes. Receber corrida, QR Code, Dinheiro, Troco, Recibo e Cobrança dividida são estados de fluxo acessados pelo Início.
-- A primeira versão usa dados locais demonstrativos e uma matriz QR visual derivada do payload Pix exibido. O ponto de integração de produção é a autorização OAuth oficial do Mercado Pago no servidor, sem segredos no bundle nativo.
-- O Android usa o config plugin `plugins/withRapidocashAccessibility.js` para gerar um `AccessibilityService` restrito a eventos de janela/conteúdo e marcadores de finalização. O serviço extrai apenas um valor monetário, evita gestos e abre o deep link `manuscomrapidocashapp://capture?amount=...`; o listener do app encaminha essa captura para a tela de recebimento.
-- Como a Accessibility API é regulada pela Google Play, o produto mantém divulgação em destaque, consentimento acionável, ativação manual e instruções de desligamento. A declaração de política da Play Console e a validação em um APK Android real são obrigatórias antes da distribuição.
-- Os listeners `api` e `metro` do template continuam sendo gerenciados pela plataforma nas portas fixas 3000 e 8081.
+- **Stack Mobile**: Expo SDK 58, Expo Router, React Native, TypeScript, NativeWind e cliente tRPC com autenticação Bearer (nativo) / cookie (web).
+- **Identificação do app**: nome `Rápido Cash`, slug EAS `terminal`, pacote Android/iOS `com.rapidocash.app`, scheme de deep link `manuscomrapidocashapp`.
+- **Backend produtivo**: Express + tRPC + Drizzle ORM (MySQL gerenciado) servido em `https://terminal-uqstoze4.manus.space` (porta local `3000` no preview).
+- **Segurança de segredos**:
+  - `RAPIDO_CASH_MP_CLIENT_ID`, `RAPIDO_CASH_MP_CLIENT_SECRET`, `RAPIDO_CASH_MP_WEBHOOK_SECRET` e `RAPIDO_CASH_TOKEN_ENCRYPTION_KEY` existem exclusivamente no ambiente do servidor.
+  - Tokens OAuth (`access_token` e `refresh_token`) de cada motorista são armazenados criptografados com AES-256-GCM (chave de 32 bytes derivada via HKDF-SHA256) na tabela `mp_accounts`.
+- **Fluxo OAuth do Mercado Pago**:
+  - O motorista autenticado solicita `mercadopago.startOAuth`; o servidor cria um `state` aleatório de uso único (`mp_oauth_states`, expiração de 10 minutos) e retorna a URL oficial `https://auth.mercadopago.com/authorization`.
+  - O callback `GET /api/mercadopago/oauth/callback` valida e consome o `state` (fail-closed), troca o `code` em `POST https://api.mercadopago.com/oauth/token` (`test_token: "false"`), consulta `GET /users/me`, descobre ou provisiona loja/caixa (Store/POS) para o modo QR dinâmico e redireciona o motorista de volta ao aplicativo (`manuscomrapidocashapp://mp-callback?status=connected`).
+- **Fluxo de QR Code Dinâmico e Webhook**:
+  - `mercadopago.createPixCharge` renova o token se necessário, garante o `external_pos_id` da conta do motorista e cria um pedido dinâmico via `POST https://api.mercadopago.com/v1/orders` (`type: "qr"`, `config.qr.mode: "dynamic"`), persistindo a cobrança como `pending` em `charges` com o `qr_data` real.
+  - `POST /api/mercadopago/webhook` valida a assinatura HMAC-SHA256 do cabeçalho `x-signature` com `RAPIDO_CASH_MP_WEBHOOK_SECRET` (fail-closed: rejeita assinaturas inválidas ou ausência de segredo), consulta o estado autoritativo em `GET https://api.mercadopago.com/v1/orders/{id}` e atualiza a cobrança para `paid` de forma idempotente.
+  - A tela de Pix acompanha o status pelo servidor (`mercadopago.getChargeStatus`) e abre o Recibo automaticamente quando o pagamento é confirmado.
+- **Captura Android via AccessibilityService**:
+  - O config plugin `plugins/withRapidocashAccessibility.js` gera `RapidocashAccessibilityService.kt`, o manifesto e `rapidocash_accessibility_service_config.xml`.
+  - O deep link `manuscomrapidocashapp://capture?amount=...&sourcePackage=...` preenche o valor real da corrida e abre a tela de cobrança Pix.
 
 ## Design
 
 ### Movimento
 
-**Terminal nocturno utilitário**: uma interface de operação financeira inspirada em painéis de caixa premium, com contraste alto, hierarquia tipográfica forte e acentos verdes precisos.
+**Caixa noturno utilitário**: interface financeira de alto contraste para leitura rápida durante o turno do motorista, com fundo preto profundo (`#080A09`), cartões arredondados e verde proprietário `#22C55E`.
 
 ### Princípios
 
-1. O próximo toque é sempre óbvio: CTAs grandes, rótulos curtos e fluxo linear.
-2. Dinheiro é o protagonista: valores em display grande, alinhados e com contraste máximo.
-3. Densidade controlada: cartões arredondados agrupam contexto sem parecer planilha.
-4. Confiança operacional: estados de conexão, método de pagamento e situação da cobrança ficam visíveis.
+1. Ação imediata: CTAs grandes, fluxo linear e zero ruído visual.
+2. Números reais em destaque: valores monetários em `R$` com formatação brasileira e contraste máximo.
+3. Transparência de estado: conexão do Mercado Pago, aguardando confirmação Pix e histórico filtrado por aplicativos ligados sempre refletem o estado real do servidor.
 
-### Filosofia de cor
+### Wordmark, logo e cor proprietária
 
-O preto esverdeado reduz a sensação de brilho em uso noturno e faz o verde `#22C55E` funcionar como uma luz de status: reservado para ação, confirmação e progresso. Tons neutros verdes ajudam a separar camadas sem criar ruído. Cores dos aplicativos são fixas e aparecem apenas como marcadores de origem no histórico.
-
-### Paradigma de layout
-
-Painel vertical com cabeçalho curto, blocos horizontais de resumo e uma única ação primária por tela. O conteúdo se ancora à esquerda para leitura com uma mão; valores e totais usam alinhamento à direita quando a comparação pede escaneabilidade.
-
-### Elementos de assinatura
-
-- Marca em forma de terminal: quadrado verde com símbolo `T` em negativo.
-- Cartões com raio 22 e borda verde-neutra sutil.
-- Linha de progresso e selos de estado usando o mesmo verde de ação.
-
-### Interação e animação
-
-Toques reduzem levemente a opacidade do botão; mudanças de tela devem usar entrada curta e discreta. Não há animações decorativas em dados financeiros. O QR permanece estável para facilitar leitura pela câmera.
-
-### Tipografia
-
-Usar a família de sistema do React Native para renderização consistente. Títulos em peso 700, corpo em 500 e valores em 800. Valores principais entre 36–48 px; texto de apoio entre 12–15 px. Acentos e capitalização seguem português brasileiro.
-
-### Essência da marca
-
-**Terminal é o caixa de bordo do motorista:** rápido, claro e confiável no momento da cobrança. Personalidade: direto, premium, cuidadoso.
-
-### Voz
-
-CTAs usam verbos objetivos — “Receber agora”, “Confirmar dinheiro”, “Enviar no WhatsApp”. Microcopy reduz ansiedade — “Pix pronto para leitura” e “Cartão por aproximação ficará disponível em breve”.
-
-### Wordmark e cor proprietária
-
-O wordmark é “Terminal” com a marca quadrada `T` verde, como uma janela de comando. A cor proprietária é `#22C55E`, aplicada com parcimônia para preservar o caráter premium.
+A marca usa a logo oficial do Rápido Cash (`assets/images/rapidocash-logo.png`: fundo preto, raio verde, símbolo monetário e nome Rápido Cash) tanto nos ícones nativos quanto no cabeçalho do aplicativo. A cor proprietária é `#22C55E`.

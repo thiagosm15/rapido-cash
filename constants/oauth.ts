@@ -24,6 +24,7 @@ export const APP_ID = env.appId;
 export const OWNER_OPEN_ID = env.ownerId;
 export const OWNER_NAME = env.ownerName;
 export const API_BASE_URL = env.apiBaseUrl;
+export const DEFAULT_PRODUCTION_API_URL = "https://terminal-uqstoze4.manus.space";
 
 /**
  * Get the API base URL, deriving from current hostname if not set.
@@ -44,10 +45,11 @@ export function getApiBaseUrl(): string {
     if (apiHostname !== hostname) {
       return `${protocol}//${apiHostname}`;
     }
+    return "";
   }
 
-  // Fallback to empty (will use relative URL)
-  return "";
+  // Native Android/iOS builds require an absolute HTTPS backend origin.
+  return DEFAULT_PRODUCTION_API_URL;
 }
 
 export const SESSION_TOKEN_KEY = "app_session_token";
