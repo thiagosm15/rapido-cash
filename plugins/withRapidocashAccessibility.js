@@ -9,6 +9,7 @@ const path = require("path");
 
 const SERVICE_CLASS = "RapidocashAccessibilityService";
 const MONITOR_CLASS = "RapidocashMonitorService";
+const BUBBLE_CLASS = "RapidocashFloatingBubble";
 const BOOT_RECEIVER_CLASS = "RapidocashBootReceiver";
 const MODULE_CLASS = "RapidocashAccessibilityModule";
 const PACKAGE_CLASS = "RapidocashAccessibilityPackage";
@@ -159,6 +160,7 @@ function withRapidocashAccessibility(config) {
     for (const [fileName, classSuffix] of [
       [SERVICE_CLASS, SERVICE_CLASS],
       [MONITOR_CLASS, MONITOR_CLASS],
+      [BUBBLE_CLASS, BUBBLE_CLASS],
       [MODULE_CLASS, MODULE_CLASS],
       [PACKAGE_CLASS, PACKAGE_CLASS],
     ]) {

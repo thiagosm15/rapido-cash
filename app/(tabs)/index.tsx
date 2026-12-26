@@ -135,18 +135,22 @@ const parseMoneyToCents = (value: string) => {
 const useAccessibilityStatus = (active: boolean) => {
   const [state, setState] = useState<AccessibilityState | null>(null);
   const refresh = useCallback(async () => {
-    setState(await getAccessibilityState());
-    if (Platform.OS === "android") startAccessibilityMonitor();
+    const next = await getAccessibilityState();
+    setState(next);
+    // The fixed notification and the foreground service exist only while reading is on.
+    if (Platform.OS === "android" && next.enabled) startAccessibilityMonitor();
   }, []);
 
   useEffect(() => {
     if (!active) return;
     const initial = setTimeout(refresh, 0);
+    const poll = setInterval(refresh, 10_000);
     const sub = AppState.addEventListener("change", (next) => {
       if (next === "active") refresh();
     });
     return () => {
       clearTimeout(initial);
+      clearInterval(poll);
       sub.remove();
     };
   }, [active, refresh]);
@@ -748,6 +752,7 @@ const PixScreen = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedLabel, setCopiedLabel] = useState(false);
   const [checkingNow, setCheckingNow] = useState(false);
+  const [manualInput, setManualInput] = useState("");
   const createdForKeyRef = useRef<string | null>(null);
 
   const createPixMutation = trpc.mercadopago.createPixCharge.useMutation();
@@ -755,21 +760,23 @@ const PixScreen = ({
   const utils = trpc.useUtils();
 
   const amountCents = activeRide?.amountCents ?? 0;
+  const manualCents = parseMoneyToCents(manualInput);
+  const chargeRideCents = Math.max(chargeTotalCents - chargeFeeCents, amountCents);
 
-  const generateOrder = useCallback(async () => {
-    if (!activeRide || activeRide.amountCents <= 0 || !isAuthenticated || !mpConnected) {
-      return;
-    }
+  const generateOrder = useCallback(async (rideCents?: number) => {
+    const cents = rideCents ?? activeRide?.amountCents ?? 0;
+    if (cents <= 0 || !isAuthenticated || !mpConnected) return;
     setErrorMsg(null);
     setChargeId(null);
     setQrData(null);
+    setChargeTotalCents(cents + pixFeeCents);
     try {
       const created = await createPixMutation.mutateAsync({
-        amountCents: activeRide.amountCents,
-        appName: activeRide.appName,
-        sourcePackage: activeRide.sourcePackage,
-        splitPart: activeRide.splitPart,
-        splitGroupId: activeRide.splitGroupId,
+        amountCents: cents,
+        appName: activeRide?.appName ?? null,
+        sourcePackage: activeRide?.sourcePackage ?? null,
+        splitPart: activeRide?.splitPart ?? null,
+        splitGroupId: activeRide?.splitGroupId ?? null,
       });
       setChargeId(created.id);
       setQrData(created.qrData);
@@ -779,7 +786,7 @@ const PixScreen = ({
     } catch (err) {
       setErrorMsg(safeMessage(err, "Não foi possível gerar o Pix agora. Tente de novo."));
     }
-  }, [activeRide, createPixMutation, isAuthenticated, mpConnected]);
+  }, [activeRide, createPixMutation, isAuthenticated, mpConnected, pixFeeCents]);
 
   useEffect(() => {
     const key = activeRide
@@ -894,25 +901,16 @@ const PixScreen = ({
           <Text style={styles.emptyTitle}>Mercado Pago não conectado</Text>
           <Text style={styles.emptySubtitle}>
             Conecte sua conta do Mercado Pago nos Ajustes para gerar QR Code dinâmico no valor de{" "}
-            {moneyFromCents(amountCents)}.
+            {moneyFromCents(amountCents)} corrida.
           </Text>
           <Button label="Conectar nos Ajustes" icon="settings-outline" onPress={() => go("settings")} />
-        </Card>
-      ) : amountCents <= 0 ? (
-        <Card style={styles.emptyCard}>
-          <Icon name="time-outline" size={28} color={COLORS.muted} />
-          <Text style={styles.emptyTitle}>Nenhum valor capturado</Text>
-          <Text style={styles.emptySubtitle}>
-            Finalize uma corrida para o Rápido Cash preencher o valor automaticamente.
-          </Text>
-          <Button label="Voltar ao início" variant="secondary" onPress={() => go("home")} />
         </Card>
       ) : createPixMutation.isPending ? (
         <Card style={styles.emptyCard}>
           <ActivityIndicator size="large" color={COLORS.green} />
           <Text style={styles.emptyTitle}>Gerando QR Code dinâmico…</Text>
           <Text style={styles.emptySubtitle}>
-            Criando pedido de {moneyFromCents(amountCents)} na sua conta do Mercado Pago.
+            Criando pedido de {moneyFromCents(chargeTotalCents)} na sua conta do Mercado Pago.
           </Text>
         </Card>
       ) : errorMsg ? (
@@ -925,7 +923,7 @@ const PixScreen = ({
             icon="refresh-outline"
             onPress={() => {
               createdForKeyRef.current = null;
-              generateOrder();
+              generateOrder(amountCents > 0 ? amountCents : manualCents);
             }}
           />
           <Button label="Abrir Ajustes" variant="secondary" onPress={() => go("settings")} />
@@ -954,7 +952,7 @@ const PixScreen = ({
             {chargeFeeCents > 0 ? (
               <View style={styles.feeNoticePill}>
                 <Text style={styles.feeNoticeText}>
-                  Corrida {moneyFromCents(amountCents)} + Taxa de serviço{" "}
+                  Corrida {moneyFromCents(chargeRideCents)} + Taxa de serviço{" "}
                   {moneyFromCents(chargeFeeCents)}
                 </Text>
               </View>
@@ -993,7 +991,7 @@ const PixScreen = ({
               icon="qr-code-outline"
               onPress={() => {
                 createdForKeyRef.current = null;
-                generateOrder();
+                generateOrder(amountCents > 0 ? amountCents : manualCents);
               }}
             />
           )}
@@ -1004,7 +1002,45 @@ const PixScreen = ({
             onPress={handleCancelAndBack}
           />
         </>
-      ) : null}
+      ) : (
+        <>
+          <Card style={styles.emptyCard}>
+            <Icon name="create-outline" size={28} color={COLORS.green} />
+            <Text style={styles.emptyTitle}>Digite o valor da corrida</Text>
+            <Text style={styles.emptySubtitle}>
+              O Rápido Cash não conseguiu ler o valor na tela. Digite o valor da corrida para gerar o
+              Pix com a taxa de serviço somada.
+            </Text>
+          </Card>
+          <Text style={styles.fieldLabel}>Valor da corrida</Text>
+          <View style={styles.inputShell}>
+            <Text style={styles.inputPrefix}>R$</Text>
+            <TextInput
+              accessibilityLabel="Valor da corrida"
+              keyboardType="decimal-pad"
+              value={manualInput}
+              onChangeText={setManualInput}
+              style={styles.moneyInput}
+              placeholder="0,00"
+              placeholderTextColor={COLORS.muted}
+              autoFocus
+            />
+          </View>
+          {manualCents > 0 ? (
+            <Text style={styles.centerHint}>
+              Passageiro paga {moneyFromCents(manualCents + pixFeeCents)} (corrida + taxa{" "}
+              {moneyFromCents(pixFeeCents)}).
+            </Text>
+          ) : null}
+          <Button
+            label="Gerar QR Code Pix"
+            icon="qr-code-outline"
+            disabled={manualCents <= 0}
+            onPress={() => generateOrder(manualCents)}
+          />
+          <Button label="Voltar ao início" variant="secondary" onPress={() => go("home")} />
+        </>
+      )}
     </ScrollView>
   );
 };
@@ -1474,11 +1510,33 @@ const AccessibilityScreen = ({
     return () => clearTimeout(leave);
   }, [accessibilityState, go, waitingForPermission]);
 
+  useEffect(() => {
+    // The diagnostics screen keeps itself fresh while it is open.
+    const timer = setInterval(() => {
+      onRefreshAccessibility().catch(() => undefined);
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [onRefreshAccessibility]);
+
   const lastCapture = accessibilityState?.lastCapture ?? null;
+  const rideScreen = accessibilityState?.lastRideScreen ?? null;
+  const serviceConnected = Boolean(accessibilityState?.serviceConnected);
+  const bubbleShown = Boolean(accessibilityState?.bubbleShown);
   const unknownApps = (accessibilityState?.recentApps ?? [])
     .filter((entry) => !appNameFromPackage(entry.package))
     .sort((a, b) => b.time - a.time)
     .slice(0, 3);
+  const shortTime = (time: number) =>
+    new Date(time).toLocaleString("pt-BR", { timeStyle: "short", dateStyle: "short" });
+  const screenApp = rideScreen
+    ? (rideScreen.app ?? appNameFromPackage(rideScreen.package) ?? rideScreen.package)
+    : null;
+  const captureHasAmount = lastCapture ? lastCapture.hasAmount !== false : false;
+  const captureApp = lastCapture
+    ? (lastCapture.app ??
+      appNameFromPackage(lastCapture.package) ??
+      (lastCapture.package === "manual" ? "Botão flutuante" : lastCapture.package))
+    : null;
 
   return (
     <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
@@ -1524,12 +1582,72 @@ const AccessibilityScreen = ({
         />
       </Card>
       <Card style={styles.accessibilityCard}>
-        <Text style={styles.accessibilityCardTitle}>Última leitura</Text>
+        <Text style={styles.accessibilityCardTitle}>Diagnóstico da leitura</Text>
+        <View style={styles.diagRow}>
+          <View style={[styles.connectedDot, enabled && serviceConnected && styles.connectedDotOn]} />
+          <Text style={styles.diagLabel}>Serviço de acessibilidade</Text>
+          <Text style={styles.diagValue}>
+            {enabled
+              ? serviceConnected
+                ? "Ativo"
+                : "Ligado, parado"
+              : "Desligado"}
+          </Text>
+        </View>
+        <View style={styles.diagRow}>
+          <Icon
+            name={bubbleShown ? "radio-button-on" : "radio-button-off"}
+            size={14}
+            color={bubbleShown ? COLORS.green : COLORS.muted}
+          />
+          <Text style={styles.diagLabel}>Botão flutuante</Text>
+          <Text style={styles.diagValue}>
+            {bubbleShown ? "Na tela" : enabled ? "Some sobre o Rápido Cash" : "Desligado"}
+          </Text>
+        </View>
+        <View style={styles.diagRow}>
+          <Icon name="phone-portrait-outline" size={14} color={COLORS.muted} />
+          <Text style={styles.diagLabel}>Último aplicativo detectado</Text>
+          <Text style={styles.diagValue} numberOfLines={2}>
+            {screenApp ?? "Nenhum ainda"}
+          </Text>
+        </View>
+        <View style={styles.diagRow}>
+          <Icon name="cash-outline" size={14} color={COLORS.muted} />
+          <Text style={styles.diagLabel}>Último valor lido</Text>
+          <Text style={styles.diagValue}>
+            {lastCapture && captureHasAmount
+              ? moneyFromCents(Math.round(Number(lastCapture.amount) * 100))
+              : "Nenhum valor ainda"}
+          </Text>
+        </View>
+        <View style={styles.diagRow}>
+          <Icon name="time-outline" size={14} color={COLORS.muted} />
+          <Text style={styles.diagLabel}>Horário da última leitura</Text>
+          <Text style={styles.diagValue}>{lastCapture ? shortTime(lastCapture.time) : "—"}</Text>
+        </View>
         <Text style={styles.accessibilityBody}>
           {lastCapture
-            ? `Corrida lida: ${moneyFromCents(Math.round(Number(lastCapture.amount) * 100))} · ${appNameFromPackage(lastCapture.package) ?? lastCapture.package} · ${new Date(lastCapture.time).toLocaleString("pt-BR", { timeStyle: "short", dateStyle: "short" })}`
-            : "Nenhuma corrida lida ainda. Finalize uma corrida em um dos aplicativos ligados nos Ajustes."}
+            ? lastCapture.manual
+              ? captureHasAmount
+                ? `Botão flutuante: valor ${moneyFromCents(Math.round(Number(lastCapture.amount) * 100))} lido na tela do ${captureApp}.`
+                : "Botão flutuante: nenhum valor encontrado na tela, a cobrança abriu para digitar."
+              : `Pix aberto sozinho com ${moneyFromCents(Math.round(Number(lastCapture.amount) * 100))} · ${captureApp}.`
+            : "Nenhuma corrida lida ainda. Finalize uma corrida em um dos aplicativos ligados nos Ajustes ou toque no botão flutuante."}
         </Text>
+        {rideScreen && !rideScreen.captured ? (
+          <Text style={styles.accessibilityBody}>
+            Tela de corrida vista no {screenApp}:{" "}
+            {rideScreen.reason === "corrida em andamento"
+              ? "ainda em andamento."
+              : rideScreen.reason === "sem valor"
+                ? "sem valor legível."
+                : rideScreen.reason === "lendo"
+                  ? "valor sendo confirmado."
+                  : "aplicativo ainda não reconhecido. Toque no botão flutuante para cobrar."}
+            {rideScreen.marker ? ` (${rideScreen.marker})` : ""}
+          </Text>
+        ) : null}
         {unknownApps.length > 0 ? (
           <Text style={styles.accessibilityBody}>
             Aplicativo ainda não reconhecido: {unknownApps.map((entry) => entry.package).join(", ")}.
@@ -1949,6 +2067,7 @@ export default function HomeScreen() {
     mp_reason?: string;
     capture_amount?: string;
     capture_source?: string;
+    capture_manual?: string;
   }>();
   const { user, loading: authLoading, isAuthenticated, logout, refresh: refreshAuth } = useAuth();
   const utils = trpc.useUtils();
@@ -2054,6 +2173,12 @@ export default function HomeScreen() {
       return;
     }
     setCaptureNotice(null);
+    if (amountCents <= 0) {
+      // Floating button without a readable value: Pix screen with the value field ready.
+      setActiveRide(null);
+      setScreen(mpConnectedRef.current ? "pix" : "receive");
+      return;
+    }
     setActiveRide({
       amountCents,
       sourcePackage,
@@ -2084,8 +2209,10 @@ export default function HomeScreen() {
       typeof routeParams.capture_amount === "string" ? routeParams.capture_amount : "";
     const captureSourceParam =
       typeof routeParams.capture_source === "string" ? routeParams.capture_source : null;
+    const captureManualParam =
+      typeof routeParams.capture_manual === "string" && routeParams.capture_manual === "1";
 
-    const key = `${mpStatusParam}|${mpReasonParam}|${captureAmountParam}|${captureSourceParam ?? ""}`;
+    const key = `${mpStatusParam}|${mpReasonParam}|${captureAmountParam}|${captureSourceParam ?? ""}|${captureManualParam ? "m" : ""}`;
     if (!key.replace(/\|/g, "") || handledRouteParamRef.current === key) return;
     handledRouteParamRef.current = key;
 
@@ -2111,13 +2238,22 @@ export default function HomeScreen() {
     }
 
     if (captureAmountParam) {
-      const capture = parseCaptureQuery({ amount: captureAmountParam, source: captureSourceParam ?? undefined });
+      const capture = parseCaptureQuery({
+        amount: captureAmountParam,
+        source: captureSourceParam ?? undefined,
+        manual: captureManualParam ? "1" : undefined,
+      });
       Promise.resolve().then(() => {
         if (capture) startRideFromCapture(capture.amountCents, capture.sourcePackage);
-        router.setParams({ capture_amount: undefined, capture_source: undefined });
+        router.setParams({
+          capture_amount: undefined,
+          capture_source: undefined,
+          capture_manual: undefined,
+        });
       });
     }
   }, [
+    routeParams.capture_manual,
     routeParams.capture_amount,
     routeParams.capture_source,
     routeParams.mp_reason,
@@ -2156,11 +2292,13 @@ export default function HomeScreen() {
         }
 
         const amountParam = parsed.searchParams.get("amount");
-        if (amountParam) {
+        const manualParam = parsed.searchParams.get("manual");
+        if (amountParam || manualParam === "1") {
           const capture = parseCaptureQuery({
-            amount: amountParam,
+            amount: amountParam ?? undefined,
             source: parsed.searchParams.get("source") ?? undefined,
             sourcePackage: parsed.searchParams.get("sourcePackage") ?? undefined,
+            manual: manualParam ?? undefined,
           });
           if (capture) startRideFromCapture(capture.amountCents, capture.sourcePackage);
         }
@@ -2996,6 +3134,23 @@ const styles = StyleSheet.create({
   accessibilityBullet: { flexDirection: "row", alignItems: "flex-start", gap: 8 },
   accessibilityBulletText: { color: COLORS.muted, fontSize: 12, lineHeight: 18, flex: 1 },
   accessibilityBody: { color: COLORS.muted, fontSize: 12, lineHeight: 19 },
+  diagRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingVertical: 7,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: COLORS.border,
+  },
+  diagLabel: { flex: 1, color: COLORS.muted, fontSize: 12 },
+  diagValue: {
+    color: COLORS.text,
+    fontSize: 12,
+    fontWeight: "600",
+    textAlign: "right",
+    flexShrink: 1,
+    maxWidth: "55%",
+  },
   consentRow: { flexDirection: "row", alignItems: "flex-start", gap: 10, paddingHorizontal: 2 },
   checkbox: {
     width: 22,

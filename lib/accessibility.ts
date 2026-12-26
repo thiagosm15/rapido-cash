@@ -3,7 +3,11 @@ import { NativeModules, Platform } from "react-native";
 type NativeAccessibilityModule = {
   getState: () => Promise<{
     enabled: boolean;
+    serviceConnected: boolean;
+    bubbleShown: boolean;
     lastCapture: string | null;
+    lastRideScreen: string | null;
+    lastFocus: string | null;
     recentApps: string | null;
     lastSeenAt: number;
     batteryOptimizationIgnored: boolean;
@@ -25,13 +29,36 @@ export type AccessibilityCapture = {
   package: string;
   marker: string;
   time: number;
+  app?: string | null;
+  hasAmount?: boolean;
+  manual?: boolean;
 };
+
+export type AccessibilityRideScreen = {
+  package: string;
+  app: string | null;
+  known: boolean;
+  marker: string | null;
+  amounts: number[];
+  captured: boolean;
+  reason: string;
+  sample: string;
+  time: number;
+};
+
+export type AccessibilityFocus = { package: string; time: number };
 
 export type AccessibilityState = {
   supported: boolean;
   enabled: boolean;
+  /** The Android accessibility service is running right now. */
+  serviceConnected: boolean;
+  /** The round floating button is on screen. */
+  bubbleShown: boolean;
   batteryOptimizationIgnored: boolean;
   lastCapture: AccessibilityCapture | null;
+  lastRideScreen: AccessibilityRideScreen | null;
+  lastFocus: AccessibilityFocus | null;
   recentApps: Array<{ package: string; time: number }>;
 };
 
@@ -47,8 +74,12 @@ function safeJson<T>(raw: string | null | undefined, fallback: T): T {
 const UNAVAILABLE: AccessibilityState = {
   supported: false,
   enabled: false,
+  serviceConnected: false,
+  bubbleShown: false,
   batteryOptimizationIgnored: false,
   lastCapture: null,
+  lastRideScreen: null,
+  lastFocus: null,
   recentApps: [],
 };
 
@@ -62,8 +93,12 @@ export async function getAccessibilityState(): Promise<AccessibilityState> {
     return {
       supported: true,
       enabled: Boolean(state.enabled),
+      serviceConnected: Boolean(state.serviceConnected),
+      bubbleShown: Boolean(state.bubbleShown),
       batteryOptimizationIgnored: Boolean(state.batteryOptimizationIgnored),
       lastCapture: safeJson<AccessibilityCapture | null>(state.lastCapture, null),
+      lastRideScreen: safeJson<AccessibilityRideScreen | null>(state.lastRideScreen, null),
+      lastFocus: safeJson<AccessibilityFocus | null>(state.lastFocus, null),
       recentApps,
     };
   } catch {

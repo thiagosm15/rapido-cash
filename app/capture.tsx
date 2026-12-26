@@ -9,6 +9,7 @@ export default function CaptureRedirectScreen() {
     amount?: string;
     source?: string;
     sourcePackage?: string;
+    manual?: string;
   }>();
 
   useEffect(() => {
@@ -19,6 +20,7 @@ export default function CaptureRedirectScreen() {
         ? {
             capture_amount: (capture.amountCents / 100).toFixed(2),
             ...(capture.sourcePackage ? { capture_source: capture.sourcePackage } : {}),
+            ...(capture.manual ? { capture_manual: "1" } : {}),
           }
         : {},
     });

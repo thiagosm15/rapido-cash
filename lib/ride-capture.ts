@@ -2,6 +2,8 @@ export type CapturePayload = {
   amountCents: number;
   sourcePackage: string | null;
   appName: string | null;
+  /** Opened from the floating button: no value read, the driver types it. */
+  manual: boolean;
 };
 
 const PACKAGE_TO_APP: Array<[string, string]> = [
@@ -39,8 +41,9 @@ export function parseCaptureQuery(query: Record<string, string | string[] | unde
     const value = query[key];
     return Array.isArray(value) ? value[0] : value;
   };
+  const manual = pick("manual") === "1" || pick("manual") === "true";
   const amountCents = parseCaptureAmount(pick("amount"));
-  if (amountCents <= 0) return null;
+  if (amountCents <= 0 && !manual) return null;
   const sourcePackage = pick("source") ?? pick("sourcePackage") ?? null;
-  return { amountCents, sourcePackage, appName: appNameFromPackage(sourcePackage) };
+  return { amountCents, sourcePackage, appName: appNameFromPackage(sourcePackage), manual };
 }

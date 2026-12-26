@@ -24,7 +24,11 @@ class RapidocashAccessibilityModule(private val context: ReactApplicationContext
             val prefs = context.getSharedPreferences(RapidocashAccessibilityService.PREFS, Context.MODE_PRIVATE)
             val result = Arguments.createMap()
             result.putBoolean("enabled", RapidocashAccessibilityService.isServiceEnabled(context))
+            result.putBoolean("serviceConnected", RapidocashAccessibilityService.connected)
+            result.putBoolean("bubbleShown", RapidocashFloatingBubble.isShown())
             result.putString("lastCapture", prefs.getString(RapidocashAccessibilityService.KEY_LAST_CAPTURE, null))
+            result.putString("lastRideScreen", prefs.getString(RapidocashAccessibilityService.KEY_LAST_RIDE_SCREEN, null))
+            result.putString("lastFocus", prefs.getString(RapidocashAccessibilityService.KEY_LAST_FOCUS, null))
             result.putString("recentApps", prefs.getString(RapidocashAccessibilityService.KEY_RECENT_APPS, "{}"))
             result.putDouble(
                 "lastSeenAt",
@@ -45,6 +49,8 @@ class RapidocashAccessibilityModule(private val context: ReactApplicationContext
                 .edit()
                 .remove(RapidocashAccessibilityService.KEY_LAST_CAPTURE)
                 .remove(RapidocashAccessibilityService.KEY_RECENT_APPS)
+                .remove(RapidocashAccessibilityService.KEY_LAST_RIDE_SCREEN)
+                .remove(RapidocashAccessibilityService.KEY_LAST_FOCUS)
                 .apply()
             promise.resolve(true)
         } catch (error: Exception) {

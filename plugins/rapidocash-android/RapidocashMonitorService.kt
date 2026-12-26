@@ -142,7 +142,7 @@ class RapidocashMonitorService : Service() {
             Notification.Builder(this)
         }
         val text = when (enabled) {
-            true -> "Acessibilidade ativa: o Pix abre sozinho ao finalizar a corrida."
+            true -> "Leitura ligada e botão na tela: o Pix abre sozinho ao finalizar a corrida."
             false -> "Acessibilidade desligada. Toque para religar."
             null -> "Verificando se a acessibilidade está ativa…"
         }
@@ -169,7 +169,10 @@ class RapidocashMonitorService : Service() {
     }
 
     private fun updateNotification() {
-        val enabled = RapidocashAccessibilityService.isServiceEnabled(this)
+        // "Connected" means the Android service is actually running right now, which is what
+        // makes the automatic read and the floating button work.
+        val enabled = RapidocashAccessibilityService.connected &&
+            RapidocashAccessibilityService.isServiceEnabled(this)
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.notify(NOTIFICATION_ID, buildNotification(enabled))
     }

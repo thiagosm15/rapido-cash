@@ -7,11 +7,13 @@ describe("Ride capture deep link", () => {
       amountCents: 2345,
       sourcePackage: "br.com.rapidocar.motorista",
       appName: "RapidoCar",
+      manual: false,
     });
     expect(parseCaptureQuery({ amount: "10,90", sourcePackage: "com.taxis99" })).toEqual({
       amountCents: 1090,
       sourcePackage: "com.taxis99",
       appName: "99",
+      manual: false,
     });
   });
 
@@ -19,6 +21,21 @@ describe("Ride capture deep link", () => {
     expect(parseCaptureQuery({ amount: "0", source: "com.taxis99" })).toBeNull();
     expect(parseCaptureAmount("abc")).toBe(0);
     expect(parseCaptureAmount("")).toBe(0);
+  });
+
+  it("opens the Pix screen from the floating button even without a read value", () => {
+    expect(parseCaptureQuery({ manual: "1", source: "com.example.driver" })).toEqual({
+      amountCents: 0,
+      sourcePackage: "com.example.driver",
+      appName: null,
+      manual: true,
+    });
+    expect(parseCaptureQuery({ manual: "1", amount: "14.90", source: "br.com.rapidocar" })).toEqual({
+      amountCents: 1490,
+      sourcePackage: "br.com.rapidocar",
+      appName: "RapidoCar",
+      manual: true,
+    });
   });
 
   it("maps every supported driver app package to its history name", () => {
