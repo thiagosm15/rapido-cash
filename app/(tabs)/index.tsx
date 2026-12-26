@@ -3,6 +3,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { useEffect, useMemo, useState } from "react";
 import {
   Linking,
+  Image,
   Platform,
   Pressable,
   ScrollView,
@@ -20,6 +21,8 @@ import * as IntentLauncher from "expo-intent-launcher";
 
 type IconName = keyof typeof Ionicons.glyphMap;
 type ScreenName = "home" | "receive" | "pix" | "cash" | "receipt" | "goal" | "split" | "history" | "settings" | "accessibility";
+type PaymentMethod = "Pix" | "Dinheiro";
+type Charge = { id: string; amount: number; method: PaymentMethod; appName: string | null; date: string };
 
 const COLORS = {
   ink: "#080A09",
@@ -39,10 +42,9 @@ const COLORS = {
   red: "#F56B6B",
 };
 
-let rideAmount = 42.5;
+let rideAmount = 0;
+let activeSourcePackage: string | null = null;
 const driverName = "Thiago Morais";
-const dateLabel = "25 de dezembro de 2026, 18:05";
-const pixPayload = "00020126580014br.gov.bcb.pix0136terminal-rapido-checker520400005303986540542.505802BR5925THIAGO MORAIS6009SAO PAULO62140510TERMINAL6304";
 
 const money = (value: number) =>
   new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(value);
@@ -52,15 +54,31 @@ const parseMoney = (value: string) => {
   return Number.isFinite(parsed) ? parsed : 0;
 };
 
-const apps = [
-  { name: "99", color: COLORS.yellow, value: 186.4, rides: 5 },
-  { name: "RapidoCar", color: COLORS.blue, value: 142.5, rides: 4 },
-  { name: "LOG Urbano", color: COLORS.orange, value: 98.2, rides: 3 },
-  { name: "MooveCar", color: COLORS.purple, value: 74.9, rides: 2 },
-  { name: "Urbano Norte", color: COLORS.green, value: 61.7, rides: 2 },
-  { name: "Te Levo", color: COLORS.cyan, value: 43.5, rides: 1 },
-  { name: "Particular", color: COLORS.red, value: 35, rides: 1 },
+const appCatalog = [
+  { name: "99", color: COLORS.yellow },
+  { name: "RapidoCar", color: COLORS.blue },
+  { name: "LOG Urbano", color: COLORS.orange },
+  { name: "MooveCar", color: COLORS.purple },
+  { name: "Urbano Norte", color: COLORS.green },
+  { name: "Te Levo", color: COLORS.cyan },
+  { name: "Particular", color: COLORS.red },
 ];
+
+const getAppNameFromSource = (sourcePackage: string | null) => {
+  if (!sourcePackage) return null;
+  const source = sourcePackage.toLowerCase();
+  if (source.includes("99")) return "99";
+  if (source.includes("rapido")) return "RapidoCar";
+  if (source.includes("log")) return "LOG Urbano";
+  if (source.includes("moove")) return "MooveCar";
+  if (source.includes("norte")) return "Urbano Norte";
+  if (source.includes("televo")) return "Te Levo";
+  if (source.includes("particular")) return "Particular";
+  return null;
+};
+
+const buildPixPayload = (amount: number) => amount > 0 ? `00020126580014br.gov.bcb.pix5204000053039865405${amount.toFixed(2)}5802BR6009RAPIDO CASH6304` : "";
+const formatReceiptDate = (isoDate: string) => new Date(isoDate).toLocaleString("pt-BR", { dateStyle: "long", timeStyle: "short" });
 
 const Toggle = ({ value, onPress }: { value: boolean; onPress: () => void }) => (
   <Pressable accessibilityRole="switch" accessibilityState={{ checked: value }} onPress={onPress} style={[styles.toggle, value && styles.toggleOn]}>
@@ -74,7 +92,7 @@ const Icon = ({ name, size = 20, color = COLORS.text }: { name: IconName; size?:
 
 const Brand = () => (
   <View style={styles.brandRow}>
-    <View style={styles.brandMark}><Text style={styles.brandMarkText}>T</Text></View>
+    <Image source={require("../../assets/images/rapidocash-logo.png")} style={styles.brandMark} />
     <View>
       <Text style={styles.brandName}>Rápido Cash</Text>
       <Text style={styles.brandCaption}>caixa de bordo</Text>
@@ -171,32 +189,32 @@ const BottomNav = ({ screen, onChange }: { screen: ScreenName; onChange: (screen
   );
 };
 
-const HomeDashboard = ({ go }: { go: (screen: ScreenName) => void }) => (
+const HomeDashboard = ({ go, total, rides, lastCharge, currentRideReady }: { go: (screen: ScreenName) => void; total: number; rides: number; lastCharge: Charge | null; currentRideReady: boolean }) => (
   <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
     <View style={styles.topBar}>
       <Brand />
       <Pressable accessibilityLabel="Notificações" style={styles.circleButton}><Icon name="notifications-outline" size={20} color={COLORS.muted} /></Pressable>
     </View>
     <View style={styles.greetingBlock}>
-      <Text style={styles.eyebrow}>SEXTA-FEIRA, 25 DE DEZEMBRO</Text>
+      <Text style={styles.eyebrow}>CAIXA DO RÁPIDO CASH</Text>
       <Text style={styles.greeting}>Bom dia, Thiago.</Text>
-      <Text style={styles.helper}>Seu caixa está pronto para a próxima corrida.</Text>
+      <Text style={styles.helper}>{currentRideReady ? "Uma corrida finalizada está pronta para cobrança." : "Finalize uma corrida para começar uma cobrança."}</Text>
     </View>
     <Card style={styles.balanceCard}>
-      <View style={styles.balanceTop}><Text style={styles.cardKicker}>SALDO DE HOJE</Text><Chip label="Em alta" color={COLORS.green} /></View>
-      <Text style={styles.balanceValue}>{money(642.7)}</Text>
-      <View style={styles.balanceTrend}><Icon name="trending-up" size={16} color={COLORS.green} /><Text style={styles.balanceTrendText}>18,4% acima de ontem</Text></View>
-      <View style={styles.metricsRow}><Metric label="Corridas" value="18" /><Metric label="Ticket médio" value={money(35.7)} /></View>
+      <View style={styles.balanceTop}><Text style={styles.cardKicker}>SALDO DE HOJE</Text>{total > 0 ? <Chip label="Recebido" color={COLORS.green} /> : <Chip label="Sem recebimentos" dark />}</View>
+      <Text style={styles.balanceValue}>{money(total)}</Text>
+      <View style={styles.balanceTrend}><Icon name={total > 0 ? "checkmark-circle-outline" : "time-outline"} size={16} color={total > 0 ? COLORS.green : COLORS.muted} /><Text style={[styles.balanceTrendText, total === 0 && { color: COLORS.muted }]}>{total > 0 ? "Soma de cobranças recebidas" : "Nenhuma cobrança recebida hoje"}</Text></View>
+      <View style={styles.metricsRow}><Metric label="Corridas" value={String(rides)} /><Metric label="Ticket médio" value={money(rides ? total / rides : 0)} /></View>
     </Card>
     <View style={styles.sectionHeader}><Text style={styles.sectionTitle}>Última corrida</Text><Pressable onPress={() => go("history")}><Text style={styles.sectionAction}>Ver histórico</Text></Pressable></View>
-    <Card style={styles.lastRideCard}>
-      <View style={styles.rideTop}><View style={styles.rideApp}><View style={[styles.appDot, { backgroundColor: COLORS.blue }]} /><Text style={styles.rideAppName}>RapidoCar</Text></View><Text style={styles.rideTime}>18:02</Text></View>
-      <View style={styles.rideMain}><View><Text style={styles.rideLabel}>Corrida finalizada</Text><Text style={styles.rideRoute}>Aeroporto → Vila Mariana</Text></View><Text style={styles.rideAmount}>{money(rideAmount)}</Text></View>
+    {lastCharge ? <Card style={styles.lastRideCard}>
+      <View style={styles.rideTop}><View style={styles.rideApp}><View style={[styles.appDot, { backgroundColor: COLORS.green }]} /><Text style={styles.rideAppName}>{lastCharge.appName ?? "Origem não identificada"}</Text></View><Text style={styles.rideTime}>{new Date(lastCharge.date).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</Text></View>
+      <View style={styles.rideMain}><View><Text style={styles.rideLabel}>Cobrança recebida</Text><Text style={styles.rideRoute}>{lastCharge.method} • registrada no Rápido Cash</Text></View><Text style={styles.rideAmount}>{money(lastCharge.amount)}</Text></View>
       <View style={styles.rideDivider} />
-      <Button label="Receber agora" icon="arrow-forward" onPress={() => go("receive")} />
-    </Card>
+      <Button label="Nova cobrança" icon="arrow-forward" onPress={() => currentRideReady && go("receive")} disabled={!currentRideReady} />
+    </Card> : <Card style={styles.emptyCard}><Icon name="receipt-outline" size={23} color={COLORS.muted} /><Text style={styles.emptyTitle}>Nenhuma cobrança recebida</Text><Text style={styles.emptySubtitle}>As corridas pagas pelo Rápido Cash aparecerão aqui.</Text><Button label={currentRideReady ? "Receber agora" : "Aguardando corrida finalizada"} icon={currentRideReady ? "arrow-forward" : "time-outline"} onPress={() => currentRideReady && go("receive")} disabled={!currentRideReady} /></Card>}
     <View style={styles.quickGrid}>
-      <Pressable onPress={() => go("goal")} style={styles.quickCard}><View style={styles.quickIcon}><Icon name="flag-outline" size={19} color={COLORS.green} /></View><Text style={styles.quickTitle}>Meta do dia</Text><Text style={styles.quickSubtitle}>72% concluída</Text><Icon name="chevron-forward" size={18} color={COLORS.muted} /></Pressable>
+      <Pressable onPress={() => go("goal")} style={styles.quickCard}><View style={styles.quickIcon}><Icon name="flag-outline" size={19} color={COLORS.green} /></View><Text style={styles.quickTitle}>Meta do dia</Text><Text style={styles.quickSubtitle}>Sem meta definida</Text><Icon name="chevron-forward" size={18} color={COLORS.muted} /></Pressable>
       <Pressable onPress={() => go("split")} style={styles.quickCard}><View style={[styles.quickIcon, { backgroundColor: "#1B2029" }]}><Icon name="people-outline" size={19} color={COLORS.blue} /></View><Text style={styles.quickTitle}>Dividir cobrança</Text><Text style={styles.quickSubtitle}>Dois passageiros</Text><Icon name="chevron-forward" size={18} color={COLORS.muted} /></Pressable>
     </View>
   </ScrollView>
@@ -205,31 +223,31 @@ const HomeDashboard = ({ go }: { go: (screen: ScreenName) => void }) => (
 const ReceiveScreen = ({ go }: { go: (screen: ScreenName) => void }) => (
   <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
     <Header title="Receber corrida" subtitle="Escolha como o passageiro vai pagar" onBack={() => go("home")} />
-    <Card style={styles.amountCard}><Text style={styles.cardKicker}>VALOR A RECEBER</Text><Text style={styles.amountHuge}>{money(rideAmount)}</Text><View style={styles.amountMeta}><View style={styles.liveDot} /><Text style={styles.amountMetaText}>Corrida RapidoCar • agora</Text></View></Card>
+    <Card style={styles.amountCard}><Text style={styles.cardKicker}>VALOR A RECEBER</Text><Text style={styles.amountHuge}>{money(rideAmount)}</Text><View style={styles.amountMeta}><View style={styles.liveDot} /><Text style={styles.amountMetaText}>{getAppNameFromSource(activeSourcePackage) ?? "Origem não identificada"} • agora</Text></View></Card>
     <Text style={styles.sectionTitle}>Forma de pagamento</Text>
     <View style={styles.paymentStack}>
       <Pressable onPress={() => go("pix")} style={({ pressed }) => [styles.paymentOption, pressed && styles.pressed]}><View style={[styles.paymentIcon, styles.paymentIconGreen]}><Icon name="qr-code-outline" size={23} color={COLORS.green} /></View><View style={styles.paymentCopy}><Text style={styles.paymentTitle}>Pix com QR Code</Text><Text style={styles.paymentSubtitle}>Leitura rápida pelo passageiro</Text></View><Icon name="chevron-forward" size={20} color={COLORS.muted} /></Pressable>
       <View style={[styles.paymentOption, styles.paymentDisabled]}><View style={[styles.paymentIcon, { backgroundColor: "#23251E" }]}><Icon name="card-outline" size={23} color="#777D70" /></View><View style={styles.paymentCopy}><Text style={styles.paymentTitleDisabled}>Cartão por aproximação</Text><Text style={styles.paymentSubtitleDisabled}>Disponível em breve</Text><View style={styles.comingSoon}><Text style={styles.comingSoonText}>EM BREVE</Text></View></View><Icon name="lock-closed-outline" size={18} color="#6B736C" /></View>
       <Pressable onPress={() => go("cash")} style={({ pressed }) => [styles.paymentOption, pressed && styles.pressed]}><View style={[styles.paymentIcon, { backgroundColor: "#202A22" }]}><Icon name="cash-outline" size={23} color={COLORS.green} /></View><View style={styles.paymentCopy}><Text style={styles.paymentTitle}>Dinheiro</Text><Text style={styles.paymentSubtitle}>Calcule o troco automaticamente</Text></View><Icon name="chevron-forward" size={20} color={COLORS.muted} /></Pressable>
     </View>
-    <Card style={styles.secureNote}><Icon name="shield-checkmark-outline" size={18} color={COLORS.green} /><Text style={styles.secureText}>O valor fica registrado no seu Terminal.</Text></Card>
+    <Card style={styles.secureNote}><Icon name="shield-checkmark-outline" size={18} color={COLORS.green} /><Text style={styles.secureText}>O valor fica registrado no Rápido Cash.</Text></Card>
   </ScrollView>
 );
 
-const PixScreen = ({ go }: { go: (screen: ScreenName) => void }) => (
+const PixScreen = ({ go, onPaid }: { go: (screen: ScreenName) => void; onPaid: () => void }) => (
   <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
     <Header title="Pix com QR Code" subtitle="Mostre para o passageiro escanear" onBack={() => go("receive")} />
     <View style={styles.pixStatus}><View style={styles.liveDot} /><Text style={styles.pixStatusText}>QR Code pronto para leitura</Text></View>
-    <Card style={styles.qrCard}><QRCodeView value={`${pixPayload}${rideAmount.toFixed(2)}`} /><Text style={styles.pixAmount}>{money(rideAmount)}</Text><Text style={styles.pixMerchant}>Terminal • Mercado Pago</Text><Text style={styles.pixHint}>O QR Code já está vinculado ao valor desta corrida.</Text></Card>
+    <Card style={styles.qrCard}><QRCodeView value={buildPixPayload(rideAmount)} /><Text style={styles.pixAmount}>{money(rideAmount)}</Text><Text style={styles.pixMerchant}>Rápido Cash • Mercado Pago</Text><Text style={styles.pixHint}>O QR Code já está vinculado ao valor desta corrida.</Text></Card>
     <View style={styles.pixCodeRow}><Text style={styles.pixCodeLabel}>Código Pix</Text><Pressable onPress={() => undefined} style={styles.copyButton}><Icon name="copy-outline" size={15} color={COLORS.green} /><Text style={styles.copyText}>Copiar</Text></Pressable></View>
-    <Text numberOfLines={2} style={styles.pixPayload}>{pixPayload.slice(0, 64)}…</Text>
-    <Button label="Pagamento recebido" icon="checkmark-circle-outline" onPress={() => go("receipt")} />
+    <Text numberOfLines={2} style={styles.pixPayload}>{buildPixPayload(rideAmount).slice(0, 64)}…</Text>
+    <Button label="Pagamento recebido" icon="checkmark-circle-outline" onPress={() => { onPaid(); go("receipt"); }} disabled={rideAmount <= 0} />
     <Button label="Escolher outra forma" variant="ghost" onPress={() => go("receive")} />
   </ScrollView>
 );
 
-const CashScreen = ({ go }: { go: (screen: ScreenName) => void }) => {
-  const [given, setGiven] = useState("50,00");
+const CashScreen = ({ go, onPaid }: { go: (screen: ScreenName) => void; onPaid: () => void }) => {
+  const [given, setGiven] = useState("");
   const givenValue = parseMoney(given);
   const change = Math.max(0, givenValue - rideAmount);
   return (
@@ -240,32 +258,32 @@ const CashScreen = ({ go }: { go: (screen: ScreenName) => void }) => {
       <View style={styles.inputShell}><Text style={styles.inputPrefix}>R$</Text><TextInput accessibilityLabel="Valor dado pelo passageiro" keyboardType="decimal-pad" value={given} onChangeText={setGiven} style={styles.moneyInput} placeholder="0,00" placeholderTextColor={COLORS.muted} /></View>
       <View style={styles.quickCashRow}>{["50,00", "60,00", "100,00"].map((value) => <Pressable key={value} onPress={() => setGiven(value)} style={[styles.cashChip, given === value && styles.cashChipActive]}><Text style={[styles.cashChipText, given === value && styles.cashChipTextActive]}>R$ {value}</Text></Pressable>)}</View>
       <Card style={styles.changeCard}><Text style={styles.cardKicker}>TROCO PARA DEVOLVER</Text><Text style={styles.changeValue}>{money(change)}</Text><View style={styles.changeMeta}><Text style={styles.changeMetaText}>Recebido {money(givenValue)}</Text><Text style={styles.changeMetaText}>Corrida {money(rideAmount)}</Text></View></Card>
-      <Button label="Confirmar dinheiro" icon="checkmark" onPress={() => go("receipt")} />
+      <Button label="Confirmar dinheiro" icon="checkmark" onPress={() => { onPaid(); go("receipt"); }} disabled={rideAmount <= 0 || givenValue < rideAmount} />
       <Text style={styles.centerHint}>Confira o valor antes de entregar o troco.</Text>
     </ScrollView>
   );
 };
 
-const ReceiptScreen = ({ go }: { go: (screen: ScreenName) => void }) => (
+const ReceiptScreen = ({ go, paymentMethod }: { go: (screen: ScreenName) => void; paymentMethod: PaymentMethod }) => (
   <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
     <Header title="Recibo" subtitle="Corrida registrada com sucesso" onBack={() => go("home")} />
     <View style={styles.successCircle}><Icon name="checkmark" size={30} color={COLORS.ink} /></View>
     <Text style={styles.receiptTitle}>Tudo certo.</Text><Text style={styles.receiptSubtitle}>O pagamento foi adicionado ao seu saldo de hoje.</Text>
-    <Card style={styles.receiptCard}><View style={styles.receiptAmountBlock}><Text style={styles.cardKicker}>VALOR RECEBIDO</Text><Text style={styles.receiptAmount}>{money(rideAmount)}</Text></View><View style={styles.receiptLine} /><View style={styles.receiptRow}><Text style={styles.receiptKey}>Forma de pagamento</Text><View style={styles.receiptValueLine}><Icon name="qr-code-outline" size={16} color={COLORS.green} /><Text style={styles.receiptValue}>Pix</Text></View></View><View style={styles.receiptRow}><Text style={styles.receiptKey}>Data</Text><Text style={styles.receiptValue}>{dateLabel}</Text></View><View style={styles.receiptRow}><Text style={styles.receiptKey}>Motorista</Text><Text style={styles.receiptValue}>{driverName}</Text></View></Card>
+    <Card style={styles.receiptCard}><View style={styles.receiptAmountBlock}><Text style={styles.cardKicker}>VALOR RECEBIDO</Text><Text style={styles.receiptAmount}>{money(rideAmount)}</Text></View><View style={styles.receiptLine} /><View style={styles.receiptRow}><Text style={styles.receiptKey}>Forma de pagamento</Text><View style={styles.receiptValueLine}><Icon name={paymentMethod === "Pix" ? "qr-code-outline" : "cash-outline"} size={16} color={COLORS.green} /><Text style={styles.receiptValue}>{paymentMethod}</Text></View></View><View style={styles.receiptRow}><Text style={styles.receiptKey}>Data</Text><Text style={styles.receiptValue}>{formatReceiptDate(new Date().toISOString())}</Text></View><View style={styles.receiptRow}><Text style={styles.receiptKey}>Motorista</Text><Text style={styles.receiptValue}>{driverName}</Text></View></Card>
     <Button label="Enviar no WhatsApp" icon="logo-whatsapp" onPress={() => undefined} />
     <Button label="Voltar ao início" variant="ghost" onPress={() => go("home")} />
   </ScrollView>
 );
 
-const GoalScreen = ({ go }: { go: (screen: ScreenName) => void }) => {
-  const progress = 72;
+const GoalScreen = ({ go, total, rides }: { go: (screen: ScreenName) => void; total: number; rides: number }) => {
+  const progress = 0;
   return (
     <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
       <Header title="Meta do dia" subtitle="Acompanhe seu ritmo até o fim do turno" />
-      <Card style={styles.goalHero}><Text style={styles.cardKicker}>VALOR FEITO</Text><Text style={styles.goalValue}>{money(642.7)}</Text><View style={styles.goalTarget}><Text style={styles.goalTargetLabel}>Meta de hoje</Text><Text style={styles.goalTargetValue}>{money(890)}</Text></View><View style={styles.progressLine}><View style={[styles.progressFill, { width: `${progress}%` }]} /><Text style={styles.progressPercent}>{progress}%</Text></View><Text style={styles.goalHint}>Faltam {money(247.3)} para alcançar sua meta.</Text></Card>
-      <View style={styles.statsGrid}><Card style={styles.smallStat}><Text style={styles.metricLabel}>Corridas</Text><Text style={styles.smallStatValue}>18</Text><Text style={styles.smallStatHint}>+3 hoje</Text></Card><Card style={styles.smallStat}><Text style={styles.metricLabel}>Média por corrida</Text><Text style={styles.smallStatValue}>{money(35.7)}</Text><Text style={styles.smallStatHint}>ritmo constante</Text></Card></View>
-      <Text style={styles.sectionTitle}>Como chegar lá</Text><Card style={styles.planCard}><View style={styles.planIcon}><Icon name="flash-outline" size={19} color={COLORS.green} /></View><View style={styles.planCopy}><Text style={styles.planTitle}>Mais 7 corridas</Text><Text style={styles.planSubtitle}>no seu ritmo médio atual</Text></View><Text style={styles.planValue}>{money(249.9)}</Text></Card>
-      <Button label="Receber uma corrida" icon="arrow-forward" onPress={() => go("receive")} />
+      <Card style={styles.goalHero}><Text style={styles.cardKicker}>VALOR FEITO</Text><Text style={styles.goalValue}>{money(total)}</Text><View style={styles.goalTarget}><Text style={styles.goalTargetLabel}>Meta de hoje</Text><Text style={styles.goalTargetValue}>Não definida</Text></View><View style={styles.progressLine}><View style={[styles.progressFill, { width: `${progress}%` }]} /><Text style={styles.progressPercent}>{progress}%</Text></View><Text style={styles.goalHint}>Defina uma meta para acompanhar seu progresso.</Text></Card>
+      <View style={styles.statsGrid}><Card style={styles.smallStat}><Text style={styles.metricLabel}>Corridas</Text><Text style={styles.smallStatValue}>{rides}</Text><Text style={styles.smallStatHint}>registradas hoje</Text></Card><Card style={styles.smallStat}><Text style={styles.metricLabel}>Média por corrida</Text><Text style={styles.smallStatValue}>{money(rides ? total / rides : 0)}</Text><Text style={styles.smallStatHint}>com base em recebimentos</Text></Card></View>
+      <Card style={styles.planCard}><View style={styles.planIcon}><Icon name="information-circle-outline" size={19} color={COLORS.green} /></View><View style={styles.planCopy}><Text style={styles.planTitle}>Nenhum planejamento ainda</Text><Text style={styles.planSubtitle}>As cobranças reais serão contabilizadas aqui.</Text></View></Card>
+      <Button label="Receber uma corrida" icon="arrow-forward" onPress={() => go("receive")} disabled={rideAmount <= 0} />
     </ScrollView>
   );
 };
@@ -279,14 +297,19 @@ const SplitScreen = ({ go }: { go: (screen: ScreenName) => void }) => (
   </ScrollView>
 );
 
-const HistoryScreen = () => (
+const HistoryScreen = ({ charges, workApps }: { charges: Charge[]; workApps: Record<string, boolean> }) => {
+  const visibleCharges = charges.filter((charge) => !charge.appName || workApps[charge.appName]);
+  const byApp = appCatalog.map((app) => ({ ...app, rides: visibleCharges.filter((charge) => charge.appName === app.name).length, value: visibleCharges.filter((charge) => charge.appName === app.name).reduce((sum, charge) => sum + charge.amount, 0) })).filter((app) => app.rides > 0);
+  const total = visibleCharges.reduce((sum, charge) => sum + charge.amount, 0);
+  return (
   <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
     <Header title="Histórico" subtitle="Resumo por aplicativo" />
-    <View style={styles.historySummary}><View><Text style={styles.cardKicker}>TOTAL DO DIA</Text><Text style={styles.historyTotal}>{money(642.7)}</Text></View><Chip label="18 corridas" color={COLORS.green} /></View>
-    <Text style={styles.sectionTitle}>Hoje, 25 de dezembro</Text>
-    <View style={styles.historyList}>{apps.map((app) => <Card key={app.name} style={styles.historyRow}><View style={[styles.historyAppIcon, { backgroundColor: `${app.color}22` }]}><View style={[styles.historyAppDot, { backgroundColor: app.color }]} /></View><View style={styles.historyAppCopy}><Text style={styles.historyAppName}>{app.name}</Text><Text style={styles.historyAppRides}>{app.rides} {app.rides === 1 ? "corrida" : "corridas"}</Text></View><Text style={styles.historyAppValue}>{money(app.value)}</Text><Icon name="chevron-forward" size={18} color={COLORS.muted} /></Card>)}</View>
+    <View style={styles.historySummary}><View><Text style={styles.cardKicker}>TOTAL DO DIA</Text><Text style={styles.historyTotal}>{money(total)}</Text></View><Chip label={`${visibleCharges.length} ${visibleCharges.length === 1 ? "corrida" : "corridas"}`} color={COLORS.green} /></View>
+    <Text style={styles.sectionTitle}>Cobranças reais</Text>
+    {byApp.length ? <View style={styles.historyList}>{byApp.map((app) => <Card key={app.name} style={styles.historyRow}><View style={[styles.historyAppIcon, { backgroundColor: `${app.color}22` }]}><View style={[styles.historyAppDot, { backgroundColor: app.color }]} /></View><View style={styles.historyAppCopy}><Text style={styles.historyAppName}>{app.name}</Text><Text style={styles.historyAppRides}>{app.rides} {app.rides === 1 ? "corrida" : "corridas"}</Text></View><Text style={styles.historyAppValue}>{money(app.value)}</Text><Icon name="chevron-forward" size={18} color={COLORS.muted} /></Card>)}</View> : <Card style={styles.card}><Icon name="time-outline" size={23} color={COLORS.muted} /><Text style={styles.emptyTitle}>Histórico vazio</Text><Text style={styles.emptySubtitle}>As cobranças reais dos aplicativos habilitados aparecerão aqui.</Text></Card>}
   </ScrollView>
-);
+  );
+};
 
 const AccessibilityScreen = ({ go }: { go: (screen: ScreenName) => void }) => {
   const [consented, setConsented] = useState(false);
@@ -309,18 +332,16 @@ const AccessibilityScreen = ({ go }: { go: (screen: ScreenName) => void }) => {
   );
 };
 
-const SettingsScreen = ({ go }: { go: (screen: ScreenName) => void }) => {
-  const [connected, setConnected] = useState(false);
-  const [workApps, setWorkApps] = useState<Record<string, boolean>>({ 99: true, RapidoCar: true, "LOG Urbano": true, MooveCar: false, "Urbano Norte": false, "Te Levo": false, Particular: true });
+const SettingsScreen = ({ go, workApps, setWorkApps }: { go: (screen: ScreenName) => void; workApps: Record<string, boolean>; setWorkApps: React.Dispatch<React.SetStateAction<Record<string, boolean>>> }) => {
   return (
     <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
       <Header title="Ajustes" subtitle="Deixe o Rápido Cash com a sua rotina" />
       <Text style={styles.sectionTitle}>Conta para receber</Text>
-      <Card style={styles.mpCard}><View style={styles.mpBrand}><View style={styles.mpLogo}><Text style={styles.mpLogoText}>M</Text></View><View><Text style={styles.mpTitle}>Mercado Pago</Text><Text style={styles.mpSubtitle}>{connected ? "Conta conectada" : "Conecte sua conta para receber"}</Text></View></View><View style={[styles.connectedBadge, connected && styles.connectedBadgeOn]}><View style={[styles.connectedDot, connected && styles.connectedDotOn]} /><Text style={[styles.connectedText, connected && styles.connectedTextOn]}>{connected ? "Conectada" : "Não conectada"}</Text></View><Button label={connected ? "Conta conectada" : "Conectar conta do Mercado Pago"} icon={connected ? "checkmark-circle-outline" : "link-outline"} onPress={() => setConnected(true)} variant={connected ? "secondary" : "primary"} /></Card>
+      <Card style={styles.mpCard}><View style={styles.mpBrand}><View style={styles.mpLogo}><Text style={styles.mpLogoText}>M</Text></View><View><Text style={styles.mpTitle}>Mercado Pago</Text><Text style={styles.mpSubtitle}>Autorização OAuth necessária para conectar</Text></View></View><View style={styles.connectedBadge}><View style={styles.connectedDot} /><Text style={styles.connectedText}>Não conectada</Text></View><Button label="Iniciar autorização" icon="link-outline" onPress={() => undefined} variant="primary" /></Card>
       <Text style={styles.sectionTitle}>Automação da cobrança</Text>
       <Pressable onPress={() => go("accessibility")} style={({ pressed }) => [styles.accessibilitySetting, pressed && styles.pressed]}><View style={styles.accessibilitySettingIcon}><Icon name="eye-outline" size={21} color={COLORS.green} /></View><View style={styles.accessibilitySettingCopy}><Text style={styles.accessibilitySettingTitle}>Leitura automática da corrida</Text><Text style={styles.accessibilitySettingSubtitle}>Ler o valor final e abrir o Pix sozinho</Text></View><Icon name="chevron-forward" size={19} color={COLORS.muted} /></Pressable>
       <Text style={styles.sectionTitle}>Aplicativos em que trabalho</Text>
-      <Card style={styles.appsSettings}>{apps.map((app) => <View key={app.name} style={styles.appSettingRow}><View style={[styles.settingDot, { backgroundColor: app.color }]} /><Text style={styles.appSettingName}>{app.name}</Text><Toggle value={Boolean(workApps[app.name])} onPress={() => setWorkApps((current) => ({ ...current, [app.name]: !current[app.name] }))} /></View>)}</Card>
+      <Card style={styles.appsSettings}>{appCatalog.map((app) => <View key={app.name} style={styles.appSettingRow}><View style={[styles.settingDot, { backgroundColor: app.color }]} /><Text style={styles.appSettingName}>{app.name}</Text><Toggle value={Boolean(workApps[app.name])} onPress={() => setWorkApps((current) => ({ ...current, [app.name]: !current[app.name] }))} /></View>)}</Card>
       <Card style={styles.settingsNote}><Icon name="lock-closed-outline" size={16} color={COLORS.muted} /><Text style={styles.settingsNoteText}>Sua autorização do Mercado Pago é usada somente para gerar cobranças Pix no Rápido Cash.</Text></Card>
     </ScrollView>
   );
@@ -330,6 +351,10 @@ export default function HomeScreen() {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const [screen, setScreen] = useState<ScreenName>("home");
+  const [charges, setCharges] = useState<Charge[]>([]);
+  const [workApps, setWorkApps] = useState<Record<string, boolean>>({ 99: false, RapidoCar: false, "LOG Urbano": false, MooveCar: false, "Urbano Norte": false, "Te Levo": false, Particular: false });
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("Pix");
+  const [hasUnpaidRide, setHasUnpaidRide] = useState(false);
   const [, refreshAfterCapture] = useState(0);
   useEffect(() => {
     const handleCaptureUrl = (url: string | null | undefined) => {
@@ -339,6 +364,8 @@ export default function HomeScreen() {
         const amount = Number(parsed.searchParams.get("amount"));
         if (!Number.isFinite(amount) || amount <= 0) return;
         rideAmount = amount;
+        activeSourcePackage = parsed.searchParams.get("sourcePackage");
+        setHasUnpaidRide(true);
         refreshAfterCapture((value) => value + 1);
         setScreen("receive");
       } catch {
@@ -351,18 +378,25 @@ export default function HomeScreen() {
   }, []);
   const isFlow = !["home", "history", "goal", "settings"].includes(screen);
   const go = (next: ScreenName) => setScreen(next);
+  const visibleCharges = charges.filter((charge) => !charge.appName || workApps[charge.appName]);
+  const total = visibleCharges.reduce((sum, charge) => sum + charge.amount, 0);
+  const registerCharge = (method: PaymentMethod) => {
+    setPaymentMethod(method);
+    setCharges((current) => [...current, { id: `${Date.now()}`, amount: rideAmount, method, appName: getAppNameFromSource(activeSourcePackage), date: new Date().toISOString() }]);
+    setHasUnpaidRide(false);
+  };
   const renderScreen = () => {
     switch (screen) {
       case "receive": return <ReceiveScreen go={go} />;
-      case "pix": return <PixScreen go={go} />;
-      case "cash": return <CashScreen go={go} />;
-      case "receipt": return <ReceiptScreen go={go} />;
-      case "goal": return <GoalScreen go={go} />;
+      case "pix": return <PixScreen go={go} onPaid={() => registerCharge("Pix")} />;
+      case "cash": return <CashScreen go={go} onPaid={() => registerCharge("Dinheiro")} />;
+      case "receipt": return <ReceiptScreen go={go} paymentMethod={paymentMethod} />;
+      case "goal": return <GoalScreen go={go} total={total} rides={visibleCharges.length} />;
       case "split": return <SplitScreen go={go} />;
-      case "history": return <HistoryScreen />;
-      case "settings": return <SettingsScreen go={go} />;
+      case "history": return <HistoryScreen charges={charges} workApps={workApps} />;
+      case "settings": return <SettingsScreen go={go} workApps={workApps} setWorkApps={setWorkApps} />;
       case "accessibility": return <AccessibilityScreen go={go} />;
-      default: return <HomeDashboard go={go} />;
+      default: return <HomeDashboard go={go} total={total} rides={visibleCharges.length} lastCharge={visibleCharges.at(-1) ?? null} currentRideReady={hasUnpaidRide && rideAmount > 0} />;
     }
   };
   return (
@@ -393,6 +427,9 @@ const styles = StyleSheet.create({
   greeting: { color: COLORS.text, fontSize: 29, fontWeight: "800", letterSpacing: -0.8 },
   helper: { color: COLORS.muted, fontSize: 14, lineHeight: 20 },
   card: { backgroundColor: COLORS.panel, borderRadius: 22, borderWidth: 1, borderColor: COLORS.border, padding: 18 },
+  emptyCard: { alignItems: "center", gap: 8, paddingVertical: 24 },
+  emptyTitle: { color: COLORS.text, fontSize: 15, fontWeight: "800", textAlign: "center" },
+  emptySubtitle: { color: COLORS.muted, fontSize: 12, lineHeight: 18, textAlign: "center", marginBottom: 4 },
   balanceCard: { marginTop: 10, gap: 12 },
   balanceTop: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   cardKicker: { color: COLORS.muted, fontSize: 10, fontWeight: "800", letterSpacing: 1.15 },
