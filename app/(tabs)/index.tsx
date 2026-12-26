@@ -3,7 +3,9 @@ import { Ionicons } from "@expo/vector-icons";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  AppState,
   Image,
+  KeyboardAvoidingView,
   Linking,
   Platform,
   Pressable,
@@ -23,10 +25,14 @@ import Constants from "expo-constants";
 import * as IntentLauncher from "expo-intent-launcher";
 import * as Notifications from "expo-notifications";
 import * as WebBrowser from "expo-web-browser";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import * as Auth from "@/lib/_core/auth";
 import { startOAuthLogin } from "@/constants/oauth";
 import { useAuth } from "@/hooks/use-auth";
 import { trpc } from "@/lib/trpc";
+
+WebBrowser.maybeCompleteAuthSession();
+const RAPIDO_CASH_LOGO = require("@/assets/images/rapidocash-logo.png");
 
 type IconName = keyof typeof Ionicons.glyphMap;
 type ScreenName =
@@ -1452,47 +1458,7 @@ const AccessibilityScreen = ({ go }: { go: (screen: ScreenName) => void }) => {
   );
 };
 
-const SettingsScreen = ({
-  go,
-  isAuthenticated,
-  authLoading,
-  userName,
-  userEmail,
-  onLogout,
-  onAuthSuccess,
-  mpStatus,
-  mpBanner,
-  onStartMpOAuth,
-  onDisconnectMp,
-  mpActionPending,
-  workApps,
-  onToggleWorkApp,
-}: {
-  go: (screen: ScreenName) => void;
-  isAuthenticated: boolean;
-  authLoading: boolean;
-  userName: string | null;
-  userEmail: string | null;
-  onLogout: () => Promise<void>;
-  onAuthSuccess: () => Promise<void>;
-  mpStatus:
-    | {
-        connected: boolean;
-        oauthConfigured: boolean;
-        mpUserId: string | null;
-        mpEmail: string | null;
-        mpNickname: string | null;
-        externalPosId: string | null;
-      }
-    | undefined;
-  mpBanner: { type: "success" | "error"; text: string } | null;
-  onStartMpOAuth: () => Promise<void>;
-  onDisconnectMp: () => Promise<void>;
-  mpActionPending: boolean;
-  workApps: Record<string, boolean>;
-  onToggleWorkApp: (appName: string) => void;
-}) => {
-  const connected = Boolean(isAuthenticated && mpStatus?.connected);
+const AuthGateScreen = ({ onAuthSuccess }: { onAuthSuccess: () => Promise<void> }) => {
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
   const [formName, setFormName] = useState("");
   const [formWhatsapp, setFormWhatsapp] = useState("");
@@ -1543,114 +1509,169 @@ const SettingsScreen = ({
   };
 
   return (
+    <KeyboardAvoidingView
+      style={{ flex: 1 }}
+      behavior={Platform.OS === "ios" ? "padding" : undefined}
+    >
+      <ScrollView
+        contentContainerStyle={styles.authGateContent}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={styles.authHero}>
+          <Image source={RAPIDO_CASH_LOGO} style={styles.authLogo} resizeMode="contain" />
+          <Text style={styles.authBrand}>Rápido Cash</Text>
+          <Text style={styles.authSubtitle}>
+            Entre ou crie sua conta para cobrar corridas com Pix dinâmico.
+          </Text>
+        </View>
+
+        <Card style={styles.mpCard}>
+          <View style={styles.quickCashRow}>
+            <Pressable
+              onPress={() => {
+                setAuthMode("login");
+                setAuthError(null);
+              }}
+              style={[styles.cashChip, authMode === "login" && styles.cashChipActive]}
+            >
+              <Text
+                style={[styles.cashChipText, authMode === "login" && styles.cashChipTextActive]}
+              >
+                Entrar
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={() => {
+                setAuthMode("register");
+                setAuthError(null);
+              }}
+              style={[styles.cashChip, authMode === "register" && styles.cashChipActive]}
+            >
+              <Text
+                style={[styles.cashChipText, authMode === "register" && styles.cashChipTextActive]}
+              >
+                Criar conta
+              </Text>
+            </Pressable>
+          </View>
+
+          {authMode === "register" ? (
+            <TextInput
+              accessibilityLabel="Nome completo"
+              value={formName}
+              onChangeText={setFormName}
+              placeholder="Seu nome completo"
+              placeholderTextColor={COLORS.muted}
+              style={styles.textField}
+            />
+          ) : null}
+
+          <TextInput
+            accessibilityLabel="WhatsApp com DDD"
+            keyboardType="phone-pad"
+            value={formWhatsapp}
+            onChangeText={setFormWhatsapp}
+            placeholder="WhatsApp com DDD (ex.: 11999999999)"
+            placeholderTextColor={COLORS.muted}
+            style={styles.textField}
+          />
+
+          <TextInput
+            accessibilityLabel="Senha"
+            secureTextEntry
+            value={formPassword}
+            onChangeText={setFormPassword}
+            placeholder="Senha (mínimo 6 caracteres)"
+            placeholderTextColor={COLORS.muted}
+            style={styles.textField}
+          />
+
+          {authError ? <Text style={styles.errorText}>{authError}</Text> : null}
+
+          <Button
+            label={
+              authSubmitting
+                ? "Aguarde…"
+                : authMode === "register"
+                  ? "Criar conta"
+                  : "Entrar"
+            }
+            icon="log-in-outline"
+            disabled={authSubmitting}
+            onPress={handleWhatsappAuth}
+          />
+
+          <View style={styles.authDividerRow}>
+            <View style={styles.authDividerLine} />
+            <Text style={styles.authDividerText}>ou</Text>
+            <View style={styles.authDividerLine} />
+          </View>
+
+          <Button
+            label="Entrar com Google"
+            icon="logo-google"
+            variant="secondary"
+            onPress={() => startOAuthLogin()}
+          />
+        </Card>
+      </ScrollView>
+    </KeyboardAvoidingView>
+  );
+};
+
+const SettingsScreen = ({
+  go,
+  userName,
+  userEmail,
+  onLogout,
+  mpStatus,
+  mpBanner,
+  onStartMpOAuth,
+  onDisconnectMp,
+  mpActionPending,
+  workApps,
+  onToggleWorkApp,
+}: {
+  go: (screen: ScreenName) => void;
+  userName: string | null;
+  userEmail: string | null;
+  onLogout: () => Promise<void>;
+  mpStatus:
+    | {
+        connected: boolean;
+        oauthConfigured: boolean;
+        mpUserId: string | null;
+        mpEmail: string | null;
+        mpNickname: string | null;
+        externalPosId: string | null;
+      }
+    | undefined;
+  mpBanner: { type: "success" | "error"; text: string } | null;
+  onStartMpOAuth: () => Promise<void>;
+  onDisconnectMp: () => Promise<void>;
+  mpActionPending: boolean;
+  workApps: Record<string, boolean>;
+  onToggleWorkApp: (appName: string) => void;
+}) => {
+  const connected = Boolean(mpStatus?.connected);
+
+  return (
     <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
       <Header title="Ajustes" subtitle="Deixe o Rápido Cash com a sua rotina" />
 
-      <Text style={styles.sectionTitle}>Conta do motorista</Text>
+      <Text style={styles.sectionTitle}>Perfil</Text>
       <Card style={styles.mpCard}>
-        {authLoading ? (
-          <ActivityIndicator color={COLORS.green} />
-        ) : isAuthenticated ? (
-          <>
-            <View style={styles.mpBrand}>
-              <View style={[styles.mpLogo, { backgroundColor: COLORS.greenSoft }]}>
-                <Icon name="person-outline" size={21} color={COLORS.green} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.mpTitle}>{userName || "Motorista autenticado"}</Text>
-                <Text style={styles.mpSubtitle}>{userEmail || "Sessão ativa no servidor"}</Text>
-              </View>
-            </View>
-            <Button label="Sair da conta" icon="log-out-outline" variant="secondary" onPress={onLogout} />
-          </>
-        ) : (
-          <>
-            <View style={styles.quickCashRow}>
-              <Pressable
-                onPress={() => {
-                  setAuthMode("login");
-                  setAuthError(null);
-                }}
-                style={[styles.cashChip, authMode === "login" && styles.cashChipActive]}
-              >
-                <Text
-                  style={[styles.cashChipText, authMode === "login" && styles.cashChipTextActive]}
-                >
-                  Entrar
-                </Text>
-              </Pressable>
-              <Pressable
-                onPress={() => {
-                  setAuthMode("register");
-                  setAuthError(null);
-                }}
-                style={[styles.cashChip, authMode === "register" && styles.cashChipActive]}
-              >
-                <Text
-                  style={[
-                    styles.cashChipText,
-                    authMode === "register" && styles.cashChipTextActive,
-                  ]}
-                >
-                  Criar conta
-                </Text>
-              </Pressable>
-            </View>
-
-            {authMode === "register" ? (
-              <TextInput
-                accessibilityLabel="Nome completo"
-                value={formName}
-                onChangeText={setFormName}
-                placeholder="Seu nome completo"
-                placeholderTextColor={COLORS.muted}
-                style={styles.textField}
-              />
-            ) : null}
-
-            <TextInput
-              accessibilityLabel="WhatsApp com DDD"
-              keyboardType="phone-pad"
-              value={formWhatsapp}
-              onChangeText={setFormWhatsapp}
-              placeholder="WhatsApp com DDD (ex.: 11999999999)"
-              placeholderTextColor={COLORS.muted}
-              style={styles.textField}
-            />
-
-            <TextInput
-              accessibilityLabel="Senha"
-              secureTextEntry
-              value={formPassword}
-              onChangeText={setFormPassword}
-              placeholder="Senha (mínimo 6 caracteres)"
-              placeholderTextColor={COLORS.muted}
-              style={styles.textField}
-            />
-
-            {authError ? <Text style={styles.errorText}>{authError}</Text> : null}
-
-            <Button
-              label={
-                authSubmitting
-                  ? "Aguarde…"
-                  : authMode === "register"
-                    ? "Criar conta com WhatsApp"
-                    : "Entrar com WhatsApp"
-              }
-              icon="log-in-outline"
-              disabled={authSubmitting}
-              onPress={handleWhatsappAuth}
-            />
-
-            <Button
-              label="Entrar com Google"
-              icon="logo-google"
-              variant="secondary"
-              onPress={() => startOAuthLogin()}
-            />
-          </>
-        )}
+        <View style={styles.mpBrand}>
+          <View style={[styles.mpLogo, { backgroundColor: COLORS.greenSoft }]}>
+            <Icon name="person-outline" size={21} color={COLORS.green} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.mpTitle}>{userName || "Motorista autenticado"}</Text>
+            <Text style={styles.mpSubtitle}>{userEmail || "Sessão ativa no servidor"}</Text>
+          </View>
+        </View>
+        <Button label="Sair da conta" icon="log-out-outline" variant="secondary" onPress={onLogout} />
       </Card>
 
       <Text style={styles.sectionTitle}>Conta para receber</Text>
@@ -1701,18 +1722,19 @@ const SettingsScreen = ({
             />
           </>
         ) : (
-          <Button
-            label={
-              !isAuthenticated
-                ? "Entre na conta para conectar"
-                : mpActionPending
-                  ? "Abrindo Mercado Pago…"
-                  : "Conectar conta do Mercado Pago"
-            }
-            icon="link-outline"
-            disabled={mpActionPending}
-            onPress={isAuthenticated ? onStartMpOAuth : () => startOAuthLogin()}
-          />
+          <>
+            <Text style={styles.settingsNoteText}>
+              Tenha o aplicativo do Mercado Pago instalado e logado para conectar em segundos.
+            </Text>
+            <Button
+              label={
+                mpActionPending ? "Abrindo Mercado Pago…" : "Conectar conta do Mercado Pago"
+              }
+              icon="link-outline"
+              disabled={mpActionPending}
+              onPress={onStartMpOAuth}
+            />
+          </>
         )}
       </Card>
 
@@ -1758,6 +1780,13 @@ const SettingsScreen = ({
 export default function HomeScreen() {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
+  const router = useRouter();
+  const routeParams = useLocalSearchParams<{
+    mp_status?: string;
+    mp_reason?: string;
+    capture_amount?: string;
+    capture_source?: string;
+  }>();
   const { user, loading: authLoading, isAuthenticated, logout, refresh: refreshAuth } = useAuth();
   const utils = trpc.useUtils();
 
@@ -1840,6 +1869,77 @@ export default function HomeScreen() {
     mpConnectedRef.current = mpConnected;
   }, [mpConnected]);
 
+  // Refresh Mercado Pago status whenever the app returns to foreground (e.g. from the Mercado Pago app).
+  useEffect(() => {
+    if (!isAuthenticated || Platform.OS === "web") return;
+    const sub = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active") {
+        utils.mercadopago.status.refetch().catch(() => undefined);
+      }
+    });
+    return () => sub.remove();
+  }, [isAuthenticated, utils]);
+
+  // Handle Expo Router redirects from app/mp-callback.tsx and app/capture.tsx.
+  const handledRouteParamRef = useRef<string>("");
+  useEffect(() => {
+    const mpStatusParam = typeof routeParams.mp_status === "string" ? routeParams.mp_status : "";
+    const mpReasonParam = typeof routeParams.mp_reason === "string" ? routeParams.mp_reason : "";
+    const captureAmountParam =
+      typeof routeParams.capture_amount === "string" ? routeParams.capture_amount : "";
+    const captureSourceParam =
+      typeof routeParams.capture_source === "string" ? routeParams.capture_source : null;
+
+    const key = `${mpStatusParam}|${mpReasonParam}|${captureAmountParam}|${captureSourceParam ?? ""}`;
+    if (!key.replace(/\|/g, "") || handledRouteParamRef.current === key) return;
+    handledRouteParamRef.current = key;
+
+    if (mpStatusParam) {
+      Promise.resolve().then(() => {
+        if (mpStatusParam === "connected") {
+          setMpBanner({
+            type: "success",
+            text: "Conta do Mercado Pago conectada com sucesso.",
+          });
+        } else {
+          setMpBanner({
+            type: "error",
+            text: mpReasonParam || "Não foi possível concluir a autorização do Mercado Pago.",
+          });
+        }
+        setScreen("settings");
+        router.setParams({ mp_status: undefined, mp_reason: undefined });
+      });
+      utils.mercadopago.status.refetch().catch(() => undefined);
+      utils.driver.dashboard.invalidate().catch(() => undefined);
+      return;
+    }
+
+    if (captureAmountParam) {
+      const amount = Number(captureAmountParam);
+      Promise.resolve().then(() => {
+        if (Number.isFinite(amount) && amount > 0) {
+          setActiveRide({
+            amountCents: Math.round(amount * 100),
+            sourcePackage: captureSourceParam,
+            appName: getAppNameFromSource(captureSourceParam),
+            splitPart: null,
+            splitGroupId: null,
+          });
+          setScreen(mpConnectedRef.current ? "pix" : "receive");
+        }
+        router.setParams({ capture_amount: undefined, capture_source: undefined });
+      });
+    }
+  }, [
+    routeParams.capture_amount,
+    routeParams.capture_source,
+    routeParams.mp_reason,
+    routeParams.mp_status,
+    router,
+    utils,
+  ]);
+
   // Handle native deep links: AccessibilityService capture & Mercado Pago OAuth return.
   useEffect(() => {
     const handleIncomingUrl = (url: string | null | undefined) => {
@@ -1862,7 +1962,7 @@ export default function HomeScreen() {
               text: reason || "Não foi possível concluir a autorização do Mercado Pago.",
             });
           }
-          utils.mercadopago.status.invalidate();
+          utils.mercadopago.status.refetch().catch(() => undefined);
           utils.driver.dashboard.invalidate();
           setScreen("settings");
           return;
@@ -1925,6 +2025,7 @@ export default function HomeScreen() {
       const result = await WebBrowser.openAuthSessionAsync(
         authorizeUrl,
         "manuscomrapidocashapp://mp-callback",
+        { createTask: false, showInRecents: false },
       );
       if (result.type === "success" && result.url) {
         const parsed = new URL(result.url);
@@ -1939,7 +2040,8 @@ export default function HomeScreen() {
           });
         }
       }
-      await utils.mercadopago.status.invalidate();
+      await utils.mercadopago.status.refetch();
+      await utils.driver.dashboard.invalidate();
     } catch (err) {
       setMpBanner({
         type: "error",
@@ -2091,17 +2193,9 @@ export default function HomeScreen() {
         return (
           <SettingsScreen
             go={go}
-            isAuthenticated={isAuthenticated}
-            authLoading={authLoading}
             userName={user?.name ?? null}
             userEmail={user?.email ?? null}
             onLogout={logout}
-            onAuthSuccess={async () => {
-              reportedDeviceRef.current = false;
-              await refreshAuth();
-              await utils.driver.dashboard.invalidate();
-              await utils.mercadopago.status.invalidate();
-            }}
             mpStatus={mpStatusQuery.data}
             mpBanner={mpBanner}
             onStartMpOAuth={handleStartMpOAuth}
@@ -2135,12 +2229,31 @@ export default function HomeScreen() {
     <SafeAreaView style={styles.safeArea} edges={["top", "left", "right"]}>
       <StatusBar style="light" />
       <View style={[styles.appShell, { maxWidth: width > 620 ? 520 : undefined }]}>
-        <View style={styles.mainContent}>{renderScreen()}</View>
-        {!isFlow ? (
-          <View style={{ paddingBottom: Math.max(insets.bottom, 8) }}>
-            <BottomNav screen={screen} onChange={go} />
+        {authLoading ? (
+          <View style={styles.splashContainer}>
+            <Image source={RAPIDO_CASH_LOGO} style={styles.authLogo} resizeMode="contain" />
+            <ActivityIndicator size="large" color={COLORS.green} />
           </View>
-        ) : null}
+        ) : !isAuthenticated ? (
+          <AuthGateScreen
+            onAuthSuccess={async () => {
+              reportedDeviceRef.current = false;
+              await refreshAuth();
+              await utils.driver.dashboard.invalidate();
+              await utils.mercadopago.status.invalidate();
+              setScreen("home");
+            }}
+          />
+        ) : (
+          <>
+            <View style={styles.mainContent}>{renderScreen()}</View>
+            {!isFlow ? (
+              <View style={{ paddingBottom: Math.max(insets.bottom, 8) }}>
+                <BottomNav screen={screen} onChange={go} />
+              </View>
+            ) : null}
+          </>
+        )}
       </View>
     </SafeAreaView>
   );
@@ -2733,5 +2846,56 @@ const styles = StyleSheet.create({
     color: COLORS.text,
     fontSize: 14,
     paddingHorizontal: 14,
+  },
+  splashContainer: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 18,
+    padding: 24,
+  },
+  authGateContent: {
+    flexGrow: 1,
+    justifyContent: "center",
+    paddingHorizontal: 20,
+    paddingVertical: 28,
+    gap: 20,
+  },
+  authHero: {
+    alignItems: "center",
+    gap: 8,
+  },
+  authLogo: {
+    width: 84,
+    height: 84,
+    borderRadius: 22,
+  },
+  authBrand: {
+    color: COLORS.text,
+    fontSize: 28,
+    fontWeight: "900",
+    letterSpacing: -0.6,
+  },
+  authSubtitle: {
+    color: COLORS.muted,
+    fontSize: 13,
+    lineHeight: 19,
+    textAlign: "center",
+    maxWidth: 300,
+  },
+  authDividerRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  authDividerLine: {
+    flex: 1,
+    height: 1,
+    backgroundColor: COLORS.border,
+  },
+  authDividerText: {
+    color: COLORS.muted,
+    fontSize: 12,
+    fontWeight: "700",
   },
 });

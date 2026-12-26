@@ -88,6 +88,8 @@ export default function RootLayout() {
           <Stack screenOptions={{ headerShown: false }}>
             <Stack.Screen name="(tabs)" />
             <Stack.Screen name="oauth/callback" />
+            <Stack.Screen name="mp-callback" />
+            <Stack.Screen name="capture" />
           </Stack>
           <StatusBar style="auto" />
         </QueryClientProvider>
