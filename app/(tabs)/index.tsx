@@ -27,6 +27,16 @@ import * as Notifications from "expo-notifications";
 import * as WebBrowser from "expo-web-browser";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import * as Auth from "@/lib/_core/auth";
+import {
+  getAccessibilityState,
+  isAccessibilitySupported,
+  openAccessibilitySettings as openNativeAccessibilitySettings,
+  openBatterySettings,
+  openNotificationSettings,
+  startAccessibilityMonitor,
+  type AccessibilityState,
+} from "@/lib/accessibility";
+import { appNameFromPackage, parseCaptureQuery } from "@/lib/ride-capture";
 import { startOAuthLogin } from "@/constants/oauth";
 import { useAuth } from "@/hooks/use-auth";
 import { trpc } from "@/lib/trpc";
@@ -122,17 +132,26 @@ const parseMoneyToCents = (value: string) => {
   return Math.round(parsed * 100);
 };
 
-const getAppNameFromSource = (sourcePackage: string | null) => {
-  if (!sourcePackage) return null;
-  const source = sourcePackage.toLowerCase();
-  if (source.includes("99") || source.includes("didi")) return "99";
-  if (source.includes("rapido")) return "RapidoCar";
-  if (source.includes("log")) return "LOG Urbano";
-  if (source.includes("moove")) return "MooveCar";
-  if (source.includes("norte")) return "Urbano Norte";
-  if (source.includes("televo")) return "Te Levo";
-  if (source.includes("particular")) return "Particular";
-  return null;
+const useAccessibilityStatus = (active: boolean) => {
+  const [state, setState] = useState<AccessibilityState | null>(null);
+  const refresh = useCallback(async () => {
+    setState(await getAccessibilityState());
+    if (Platform.OS === "android") startAccessibilityMonitor();
+  }, []);
+
+  useEffect(() => {
+    if (!active) return;
+    const initial = setTimeout(refresh, 0);
+    const sub = AppState.addEventListener("change", (next) => {
+      if (next === "active") refresh();
+    });
+    return () => {
+      clearTimeout(initial);
+      sub.remove();
+    };
+  }, [active, refresh]);
+
+  return { accessibilityState: state, refreshAccessibility: refresh };
 };
 
 const formatReceiptDate = (isoDate: string) =>
@@ -362,6 +381,10 @@ const HomeDashboard = ({
   activeRide,
   mpConnected,
   latestBroadcast,
+  accessibilityOff,
+  accessibilityState,
+  onEnableAccessibility,
+  captureNotice,
 }: {
   go: (screen: ScreenName) => void;
   driverFirstName: string | null;
@@ -379,6 +402,10 @@ const HomeDashboard = ({
   activeRide: ActiveRide | null;
   mpConnected: boolean;
   latestBroadcast: { id: number; title: string; body: string; createdAt: string } | null;
+  accessibilityOff: boolean;
+  accessibilityState: AccessibilityState | null;
+  onEnableAccessibility: () => void;
+  captureNotice: string | null;
 }) => {
   const goalPercent =
     dailyGoalCents && dailyGoalCents > 0
@@ -413,6 +440,39 @@ const HomeDashboard = ({
             : "Finalize uma corrida para começar uma cobrança."}
         </Text>
       </View>
+
+      {accessibilityOff ? (
+        <Card style={[styles.secureNote, styles.accessibilityWarning]}>
+          <Icon name="warning-outline" size={20} color={COLORS.yellow} />
+          <View style={{ flex: 1, gap: 4 }}>
+            <Text style={styles.accessibilityWarningTitle}>Leitura automática desligada</Text>
+            <Text style={styles.accessibilityWarningText}>
+              Sem ela, o Pix não abre sozinho quando a corrida termina.
+            </Text>
+            {accessibilityState && !accessibilityState.batteryOptimizationIgnored ? (
+              <Pressable accessibilityRole="button" onPress={() => openBatterySettings()}>
+                <Text style={styles.accessibilityWarningLink}>
+                  Permitir uso em segundo plano para o Android não desligar sozinho
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            onPress={onEnableAccessibility}
+            style={styles.accessibilityWarningButton}
+          >
+            <Text style={styles.accessibilityWarningButtonText}>Religar</Text>
+          </Pressable>
+        </Card>
+      ) : null}
+
+      {captureNotice ? (
+        <Card style={[styles.secureNote, styles.accessibilityWarning]}>
+          <Icon name="information-circle-outline" size={20} color={COLORS.yellow} />
+          <Text style={styles.accessibilityWarningText}>{captureNotice}</Text>
+        </Card>
+      ) : null}
 
       {latestBroadcast ? (
         <Card style={[styles.secureNote, { borderColor: COLORS.greenLine, backgroundColor: COLORS.greenSoft }]}>
@@ -1384,15 +1444,41 @@ const HistoryScreen = ({
   </ScrollView>
 );
 
-const AccessibilityScreen = ({ go }: { go: (screen: ScreenName) => void }) => {
+const AccessibilityScreen = ({
+  go,
+  accessibilityState,
+  onRefreshAccessibility,
+}: {
+  go: (screen: ScreenName) => void;
+  accessibilityState: AccessibilityState | null;
+  onRefreshAccessibility: () => Promise<void>;
+}) => {
   const [consented, setConsented] = useState(false);
+  const [waitingForPermission, setWaitingForPermission] = useState(false);
   const openAccessibilitySettings = async () => {
-    if (Platform.OS === "android") {
-      await IntentLauncher.startActivityAsync(
-        IntentLauncher.ActivityAction.ACCESSIBILITY_SETTINGS,
-      );
-    }
+    if (Platform.OS !== "android") return;
+    setWaitingForPermission(true);
+    if (openNativeAccessibilitySettings()) return;
+    await IntentLauncher.startActivityAsync(IntentLauncher.ActivityAction.ACCESSIBILITY_SETTINGS);
   };
+  const enabled = Boolean(accessibilityState?.enabled);
+  const batteryOk = Boolean(accessibilityState?.batteryOptimizationIgnored);
+
+  useEffect(() => {
+    if (!waitingForPermission || accessibilityState === null) return;
+    // Returning from the Android permission screen: leave this screen once the state is known.
+    const leave = setTimeout(() => {
+      setWaitingForPermission(false);
+      go("settings");
+    }, 0);
+    return () => clearTimeout(leave);
+  }, [accessibilityState, go, waitingForPermission]);
+
+  const lastCapture = accessibilityState?.lastCapture ?? null;
+  const unknownApps = (accessibilityState?.recentApps ?? [])
+    .filter((entry) => !appNameFromPackage(entry.package))
+    .sort((a, b) => b.time - a.time)
+    .slice(0, 3);
 
   return (
     <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
@@ -1407,10 +1493,50 @@ const AccessibilityScreen = ({ go }: { go: (screen: ScreenName) => void }) => {
         </View>
         <Text style={styles.accessibilityTitle}>Permissão de acessibilidade</Text>
         <Text style={styles.accessibilityIntro}>
-          O Rápido Cash pode ler apenas o valor final exibido no aplicativo de motorista que você
-          escolher, depois que você autorizar o serviço no Android.
+          O Rápido Cash lê apenas o valor final exibido no aplicativo de motorista que você
+          escolher, depois que você autorizar o serviço no Android. Com a leitura ligada, ao
+          finalizar a corrida o Pix abre sozinho com o valor preenchido.
         </Text>
       </View>
+      <Card style={styles.accessibilityCard}>
+        <View style={styles.accessibilityStatusRow}>
+          <View style={[styles.connectedDot, enabled && styles.connectedDotOn]} />
+          <Text style={styles.accessibilityCardTitle}>
+            {enabled ? "Leitura automática ligada" : "Leitura automática desligada"}
+          </Text>
+        </View>
+        <Text style={styles.accessibilityBody}>
+          {enabled
+            ? "O serviço está ativo no Android. Finalize a corrida no aplicativo de motorista que o Rápido Cash abre o Pix sozinho."
+            : "Ative o serviço em Configurações → Acessibilidade → Rápido Cash para o Pix abrir sozinho."}
+        </Text>
+        <Button
+          label={enabled ? "Ver nas configurações do Android" : "Religar leitura automática"}
+          icon="settings-outline"
+          variant={enabled ? "secondary" : "primary"}
+          onPress={openAccessibilitySettings}
+        />
+        <Button
+          label="Atualizar status"
+          icon="refresh-outline"
+          variant="secondary"
+          onPress={onRefreshAccessibility}
+        />
+      </Card>
+      <Card style={styles.accessibilityCard}>
+        <Text style={styles.accessibilityCardTitle}>Última leitura</Text>
+        <Text style={styles.accessibilityBody}>
+          {lastCapture
+            ? `Corrida lida: ${moneyFromCents(Math.round(Number(lastCapture.amount) * 100))} · ${appNameFromPackage(lastCapture.package) ?? lastCapture.package} · ${new Date(lastCapture.time).toLocaleString("pt-BR", { timeStyle: "short", dateStyle: "short" })}`
+            : "Nenhuma corrida lida ainda. Finalize uma corrida em um dos aplicativos ligados nos Ajustes."}
+        </Text>
+        {unknownApps.length > 0 ? (
+          <Text style={styles.accessibilityBody}>
+            Aplicativo ainda não reconhecido: {unknownApps.map((entry) => entry.package).join(", ")}.
+            Envie esse nome no suporte para incluirmos a leitura.
+          </Text>
+        ) : null}
+      </Card>
       <Card style={styles.accessibilityCard}>
         <Text style={styles.accessibilityCardTitle}>O que será lido</Text>
         <View style={styles.accessibilityBullet}>
@@ -1433,6 +1559,31 @@ const AccessibilityScreen = ({ go }: { go: (screen: ScreenName) => void }) => {
         </View>
       </Card>
       <Card style={styles.accessibilityCard}>
+        <Text style={styles.accessibilityCardTitle}>Manter funcionando sempre</Text>
+        <Text style={styles.accessibilityBody}>
+          {batteryOk
+            ? "Segundo plano liberado: o Android não desliga a leitura automática para economizar bateria."
+            : "Sem a permissão de bateria, o Android pode desligar a leitura sozinho. Libere o uso em segundo plano."}
+        </Text>
+        {!batteryOk ? (
+          <Button
+            label="Permitir em segundo plano"
+            icon="battery-charging-outline"
+            onPress={() => openBatterySettings()}
+          />
+        ) : null}
+        <Text style={styles.accessibilityBody}>
+          A notificação fixa “Rápido Cash — verificando se a acessibilidade está ativa” mostra a todo
+          momento se a leitura está ligada. Deixe a notificação liberada.
+        </Text>
+        <Button
+          label="Liberar notificação"
+          icon="notifications-outline"
+          variant="secondary"
+          onPress={() => openNotificationSettings()}
+        />
+      </Card>
+      <Card style={styles.accessibilityCard}>
         <Text style={styles.accessibilityCardTitle}>Você continua no controle</Text>
         <Text style={styles.accessibilityBody}>
           O serviço só funciona depois do seu consentimento e da ativação manual nas configurações
@@ -1453,12 +1604,14 @@ const AccessibilityScreen = ({ go }: { go: (screen: ScreenName) => void }) => {
           Li e concordo com essa leitura limitada do valor final da corrida.
         </Text>
       </Pressable>
-      <Button
-        label="Continuar para ativar"
-        icon="settings-outline"
-        onPress={openAccessibilitySettings}
-        disabled={!consented}
-      />
+      {!enabled ? (
+        <Button
+          label="Continuar para ativar"
+          icon="settings-outline"
+          onPress={openAccessibilitySettings}
+          disabled={!consented}
+        />
+      ) : null}
       {Platform.OS !== "android" ? (
         <Text style={styles.centerHint}>
           A ativação do serviço está disponível somente na build Android.
@@ -1825,6 +1978,13 @@ export default function HomeScreen() {
     },
   );
   const [mpActionPending, setMpActionPending] = useState(false);
+  const [captureNotice, setCaptureNotice] = useState<string | null>(null);
+  const { accessibilityState, refreshAccessibility } = useAccessibilityStatus(isAuthenticated);
+  const accessibilityOff =
+    Platform.OS === "android" &&
+    isAccessibilitySupported &&
+    accessibilityState !== null &&
+    !accessibilityState.enabled;
 
   const dashboardQuery = trpc.driver.dashboard.useQuery(undefined, {
     enabled: isAuthenticated,
@@ -1874,10 +2034,35 @@ export default function HomeScreen() {
   const mpConnected = Boolean(isAuthenticated && mpStatusQuery.data?.connected);
   const workApps = dashboardQuery.data?.settings.enabledApps ?? localWorkApps;
 
+  const workAppsRef = useRef(workApps);
+  useEffect(() => {
+    workAppsRef.current = workApps;
+  }, [workApps]);
+
   const mpConnectedRef = useRef(mpConnected);
   useEffect(() => {
     mpConnectedRef.current = mpConnected;
   }, [mpConnected]);
+
+  const startRideFromCapture = useCallback((amountCents: number, sourcePackage: string | null) => {
+    const appName = appNameFromPackage(sourcePackage);
+    if (appName && workAppsRef.current[appName] === false) {
+      // Ride from an app turned OFF in Ajustes never starts a charge or enters history.
+      setActiveRide(null);
+      setScreen("home");
+      setCaptureNotice(`Corrida da ${appName} não cobrada: ative ${appName} nos Ajustes.`);
+      return;
+    }
+    setCaptureNotice(null);
+    setActiveRide({
+      amountCents,
+      sourcePackage,
+      appName,
+      splitPart: null,
+      splitGroupId: null,
+    });
+    setScreen(mpConnectedRef.current ? "pix" : "receive");
+  }, []);
 
   // Refresh Mercado Pago status whenever the app returns to foreground (e.g. from the Mercado Pago app).
   useEffect(() => {
@@ -1926,18 +2111,9 @@ export default function HomeScreen() {
     }
 
     if (captureAmountParam) {
-      const amount = Number(captureAmountParam);
+      const capture = parseCaptureQuery({ amount: captureAmountParam, source: captureSourceParam ?? undefined });
       Promise.resolve().then(() => {
-        if (Number.isFinite(amount) && amount > 0) {
-          setActiveRide({
-            amountCents: Math.round(amount * 100),
-            sourcePackage: captureSourceParam,
-            appName: getAppNameFromSource(captureSourceParam),
-            splitPart: null,
-            splitGroupId: null,
-          });
-          setScreen(mpConnectedRef.current ? "pix" : "receive");
-        }
+        if (capture) startRideFromCapture(capture.amountCents, capture.sourcePackage);
         router.setParams({ capture_amount: undefined, capture_source: undefined });
       });
     }
@@ -1947,6 +2123,7 @@ export default function HomeScreen() {
     routeParams.mp_reason,
     routeParams.mp_status,
     router,
+    startRideFromCapture,
     utils,
   ]);
 
@@ -1980,17 +2157,12 @@ export default function HomeScreen() {
 
         const amountParam = parsed.searchParams.get("amount");
         if (amountParam) {
-          const amount = Number(amountParam);
-          if (!Number.isFinite(amount) || amount <= 0) return;
-          const sourcePackage = parsed.searchParams.get("sourcePackage");
-          setActiveRide({
-            amountCents: Math.round(amount * 100),
-            sourcePackage,
-            appName: getAppNameFromSource(sourcePackage),
-            splitPart: null,
-            splitGroupId: null,
+          const capture = parseCaptureQuery({
+            amount: amountParam,
+            source: parsed.searchParams.get("source") ?? undefined,
+            sourcePackage: parsed.searchParams.get("sourcePackage") ?? undefined,
           });
-          setScreen(mpConnectedRef.current ? "pix" : "receive");
+          if (capture) startRideFromCapture(capture.amountCents, capture.sourcePackage);
         }
       } catch {
         // Ignore unrelated deep links.
@@ -2000,7 +2172,7 @@ export default function HomeScreen() {
     Linking.getInitialURL().then(handleIncomingUrl).catch(() => undefined);
     const subscription = Linking.addEventListener("url", ({ url }) => handleIncomingUrl(url));
     return () => subscription.remove();
-  }, [utils]);
+  }, [startRideFromCapture, utils]);
 
   // Handle web return from Mercado Pago OAuth (?mp_status=connected|error).
   useEffect(() => {
@@ -2211,7 +2383,13 @@ export default function HomeScreen() {
           />
         );
       case "accessibility":
-        return <AccessibilityScreen go={go} />;
+        return (
+          <AccessibilityScreen
+            go={go}
+            accessibilityState={accessibilityState}
+            onRefreshAccessibility={refreshAccessibility}
+          />
+        );
       default:
         return (
           <HomeDashboard
@@ -2225,6 +2403,16 @@ export default function HomeScreen() {
             activeRide={activeRide}
             mpConnected={mpConnected}
             latestBroadcast={latestBroadcast}
+            accessibilityOff={accessibilityOff}
+            accessibilityState={accessibilityState}
+            onEnableAccessibility={() => {
+              if (!openNativeAccessibilitySettings() && Platform.OS === "android") {
+                IntentLauncher.startActivityAsync(
+                  IntentLauncher.ActivityAction.ACCESSIBILITY_SETTINGS,
+                ).catch(() => undefined);
+              }
+            }}
+            captureNotice={captureNotice}
           />
         );
     }
@@ -2903,4 +3091,26 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "700",
   },
+  accessibilityWarning: {
+    borderColor: COLORS.yellow,
+    backgroundColor: "#2A2410",
+    alignItems: "center",
+  },
+  accessibilityWarningTitle: { color: COLORS.text, fontSize: 13, fontWeight: "800" },
+  accessibilityWarningText: { color: "#E8D9A6", fontSize: 12, lineHeight: 17, flex: 1 },
+  accessibilityWarningLink: {
+    color: COLORS.yellow,
+    fontSize: 12,
+    fontWeight: "700",
+    lineHeight: 17,
+    textDecorationLine: "underline",
+  },
+  accessibilityWarningButton: {
+    borderRadius: 12,
+    backgroundColor: COLORS.yellow,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+  },
+  accessibilityWarningButtonText: { color: COLORS.ink, fontSize: 12, fontWeight: "900" },
+  accessibilityStatusRow: { flexDirection: "row", alignItems: "center", gap: 8 },
 });

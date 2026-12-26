@@ -1,22 +1,28 @@
 import { useEffect } from "react";
 import { ActivityIndicator, StyleSheet, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
+import { parseCaptureQuery } from "@/lib/ride-capture";
 
 export default function CaptureRedirectScreen() {
   const router = useRouter();
-  const params = useLocalSearchParams<{ amount?: string; sourcePackage?: string }>();
+  const params = useLocalSearchParams<{
+    amount?: string;
+    source?: string;
+    sourcePackage?: string;
+  }>();
 
   useEffect(() => {
+    const capture = parseCaptureQuery(params);
     router.replace({
       pathname: "/(tabs)",
-      params: {
-        ...(typeof params.amount === "string" ? { capture_amount: params.amount } : {}),
-        ...(typeof params.sourcePackage === "string"
-          ? { capture_source: params.sourcePackage }
-          : {}),
-      },
+      params: capture
+        ? {
+            capture_amount: (capture.amountCents / 100).toFixed(2),
+            ...(capture.sourcePackage ? { capture_source: capture.sourcePackage } : {}),
+          }
+        : {},
     });
-  }, [params.amount, params.sourcePackage, router]);
+  }, [params, router]);
 
   return (
     <View style={styles.container}>

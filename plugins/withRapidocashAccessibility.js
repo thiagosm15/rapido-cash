@@ -1,9 +1,28 @@
-const { withAndroidManifest, withDangerousMod, withStringsXml } = require("@expo/config-plugins");
+const {
+  withAndroidManifest,
+  withDangerousMod,
+  withMainApplication,
+  withStringsXml,
+} = require("@expo/config-plugins");
 const fs = require("fs");
 const path = require("path");
 
 const SERVICE_CLASS = "RapidocashAccessibilityService";
+const MONITOR_CLASS = "RapidocashMonitorService";
+const BOOT_RECEIVER_CLASS = "RapidocashBootReceiver";
+const MODULE_CLASS = "RapidocashAccessibilityModule";
+const PACKAGE_CLASS = "RapidocashAccessibilityPackage";
 const XML_NAME = "rapidocash_accessibility_service_config";
+const KOTLIN_SRC_DIR = path.join(__dirname, "rapidocash-android");
+
+const REQUIRED_PERMISSIONS = [
+  "android.permission.FOREGROUND_SERVICE",
+  "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
+  "android.permission.RECEIVE_BOOT_COMPLETED",
+  "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+  "android.permission.WAKE_LOCK",
+  "android.permission.POST_NOTIFICATIONS",
+];
 
 function withRapidocashAccessibility(config) {
   const applicationId = config.android?.package || "com.rapidocash.app";
@@ -21,18 +40,28 @@ function withRapidocashAccessibility(config) {
     upsert("rapidocash_accessibility_service_label", "Rápido Cash — leitura da corrida");
     upsert(
       "rapidocash_accessibility_service_description",
-      "Lê somente o valor final de uma corrida autorizada para preencher uma cobrança Pix no Rápido Cash.",
+      "Lê somente o valor final da corrida mostrado pelos aplicativos de motorista suportados (99, RapidoCar, LOG Urbano, MooveCar, Urbano Norte e Te Levo) e abre o Rápido Cash no Pix com esse valor.",
     );
     mod.modResults.resources.string = strings;
     return mod;
   });
 
   config = withAndroidManifest(config, (mod) => {
+    const manifest = mod.modResults.manifest;
+    manifest["uses-permission"] = manifest["uses-permission"] || [];
+    for (const permission of REQUIRED_PERMISSIONS) {
+      if (!manifest["uses-permission"].some((entry) => entry.$?.["android:name"] === permission)) {
+        manifest["uses-permission"].push({ $: { "android:name": permission } });
+      }
+    }
+
     const application = mod.modResults.manifest.application?.[0];
     if (!application) return mod;
     application.service = application.service || [];
     const alreadyAdded = application.service.some(
-      (service) => service.$?.["android:name"] === `.accessibility.${SERVICE_CLASS}` || service.$?.["android:name"] === `${javaPackage}.accessibility.${SERVICE_CLASS}`,
+      (service) =>
+        service.$?.["android:name"] === `.accessibility.${SERVICE_CLASS}` ||
+        service.$?.["android:name"] === `${javaPackage}.accessibility.${SERVICE_CLASS}`,
     );
     if (!alreadyAdded) {
       application.service.push({
@@ -57,76 +86,102 @@ function withRapidocashAccessibility(config) {
         ],
       });
     }
+
+    if (!application.service.some((service) => service.$?.["android:name"] === `.accessibility.${MONITOR_CLASS}`)) {
+      application.service.push({
+        $: {
+          "android:name": `.accessibility.${MONITOR_CLASS}`,
+          "android:exported": "false",
+          "android:foregroundServiceType": "specialUse",
+        },
+        property: [
+          {
+            $: {
+              "android:name": "android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE",
+              "android:value": "Informa ao motorista se a leitura automática do valor da corrida está ativa.",
+            },
+          },
+        ],
+      });
+    }
+
+    application.receiver = application.receiver || [];
+    if (!application.receiver.some((receiver) => receiver.$?.["android:name"] === `.accessibility.${BOOT_RECEIVER_CLASS}`)) {
+      application.receiver.push({
+        $: {
+          "android:name": `.accessibility.${BOOT_RECEIVER_CLASS}`,
+          "android:exported": "false",
+        },
+        "intent-filter": [
+          {
+            action: [
+              { $: { "android:name": "android.intent.action.BOOT_COMPLETED" } },
+              { $: { "android:name": "android.intent.action.MY_PACKAGE_REPLACED" } },
+            ],
+          },
+        ],
+      });
+    }
+    return mod;
+  });
+
+  config = withMainApplication(config, (mod) => {
+    let contents = mod.modResults.contents;
+    const importLine = `import ${javaPackage}.accessibility.${PACKAGE_CLASS}`;
+    if (!contents.includes(importLine)) {
+      contents = contents.replace(/^(package [^\n]+\n)/, `$1\n${importLine}\n`);
+    }
+    if (!contents.includes(`${PACKAGE_CLASS}()`)) {
+      if (/PackageList\(this\)\.packages\.apply\s*\{/.test(contents)) {
+        // New template: `PackageList(this).packages.apply { ... }` – inject inside the block.
+        contents = contents.replace(
+          /PackageList\(this\)\.packages\.apply\s*\{(\s*(?:\/\/[^\n]*\n\s*)*)/,
+          (match, inner) => `PackageList(this).packages.apply {${inner}          add(${PACKAGE_CLASS}())\n`,
+        );
+      } else {
+        contents = contents.replace(
+          /PackageList\(this\)\.packages(?!\.)/,
+          `PackageList(this).packages.apply { add(${PACKAGE_CLASS}()) }`,
+        );
+      }
+    }
+    mod.modResults.contents = contents;
     return mod;
   });
 
   return withDangerousMod(config, ["android", async (mod) => {
     const root = mod.modRequest.platformProjectRoot;
-    const javaFile = path.join(root, "app", "src", "main", "java", javaPath, `${SERVICE_CLASS}.kt`);
+    const targetDir = path.join(root, "app", "src", "main", "java", javaPath);
     const xmlFile = path.join(root, "app", "src", "main", "res", "xml", `${XML_NAME}.xml`);
-    fs.mkdirSync(path.dirname(javaFile), { recursive: true });
+    fs.mkdirSync(targetDir, { recursive: true });
     fs.mkdirSync(path.dirname(xmlFile), { recursive: true });
 
-    fs.writeFileSync(javaFile, `package ${javaPackage}.accessibility
-
-import android.accessibilityservice.AccessibilityService
-import android.os.SystemClock
-import android.content.Intent
-import android.net.Uri
-import android.view.accessibility.AccessibilityEvent
-import java.util.Locale
-
-class ${SERVICE_CLASS} : AccessibilityService() {
-    private val completionMarkers = listOf("corrida finalizada", "valor final", "total da corrida", "valor a receber")
-    private val amountPattern = Regex("(?:R\\\\$\\\\s*)?(\\\\d{1,3}(?:\\\\.\\\\d{3})*,\\\\d{2}|\\\\d+(?:[.,]\\\\d{2}))")
-    private var lastAmount: String? = null
-    private var lastSentAt = 0L
-
-    override fun onAccessibilityEvent(event: AccessibilityEvent) {
-        val sourcePackage = event.packageName?.toString() ?: return
-        if (sourcePackage == packageName) return
-
-        val visibleText = buildString {
-            event.text?.forEach { append(' ').append(it) }
-            event.contentDescription?.let { append(' ').append(it) }
-        }.trim()
-        val normalized = visibleText.lowercase(Locale.ROOT)
-        if (visibleText.isBlank() || completionMarkers.none { normalized.contains(it) }) return
-
-        val amountText = amountPattern.find(visibleText)?.groupValues?.getOrNull(1) ?: return
-        val amount = amountText.replace(".", "").replace(',', '.')
-        if (amount.toDoubleOrNull()?.let { it > 0.0 } != true) return
-
-        val now = SystemClock.elapsedRealtime()
-        if (amount == lastAmount && now - lastSentAt < 4000L) return
-        lastAmount = amount
-        lastSentAt = now
-
-        val uri = Uri.Builder()
-            .scheme("${deepLinkScheme}")
-            .authority("capture")
-            .appendQueryParameter("amount", amount)
-            .appendQueryParameter("source", sourcePackage)
-            .build()
-        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        }
-        startActivity(intent)
+    for (const [fileName, classSuffix] of [
+      [SERVICE_CLASS, SERVICE_CLASS],
+      [MONITOR_CLASS, MONITOR_CLASS],
+      [MODULE_CLASS, MODULE_CLASS],
+      [PACKAGE_CLASS, PACKAGE_CLASS],
+    ]) {
+      const source = fs.readFileSync(path.join(KOTLIN_SRC_DIR, `${fileName}.kt`), "utf8");
+      const output = source
+        .replace(/__PACKAGE__/g, javaPackage)
+        .replace(/__SCHEME__/g, deepLinkScheme);
+      fs.writeFileSync(path.join(targetDir, `${classSuffix}.kt`), output, "utf8");
     }
 
-    override fun onInterrupt() = Unit
-}
-`, "utf8");
-
-    fs.writeFileSync(xmlFile, `<?xml version="1.0" encoding="utf-8"?>
+    fs.writeFileSync(
+      xmlFile,
+      `<?xml version="1.0" encoding="utf-8"?>
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/rapidocash_accessibility_service_description"
-    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
-    android:accessibilityFlags="flagReportViewIds"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeViewTextChanged"
+    android:accessibilityFlags="flagReportViewIds|flagIncludeNotImportantViews"
     android:accessibilityFeedbackType="feedbackGeneric"
-    android:notificationTimeout="150"
+    android:notificationTimeout="100"
     android:canRetrieveWindowContent="true" />
-`, "utf8");
+`,
+      "utf8",
+    );
 
     return mod;
   }]);
