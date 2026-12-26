@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   decryptSecret,
@@ -6,8 +7,10 @@ import {
   validateMercadoPagoWebhookSignature,
 } from "../server/mercadopago/crypto";
 import {
+  completeOAuthCallback,
   getDriverDashboard,
   getMercadoPagoStatus,
+  startOAuthForUser,
   handleMercadoPagoWebhook,
   mapMpOrderStatusToChargeStatus,
   recordCashCharge,
@@ -282,6 +285,96 @@ describe("Mercado Pago & Driver DB flows (isolated DB)", () => {
     expect(dash.todayRidesCount).toBe(1);
     expect(dash.lastPaidCharge?.method).toBe("pix");
     expect(dash.lastPaidCharge?.mpPaymentId).toBe("PAY_12345");
+  });
+
+
+  it("reconnects the same Mercado Pago account without duplicates and tolerates oversized OAuth fields", async () => {
+    const db = await getDb();
+    if (!db) {
+      throw new Error("Isolated test database must be configured");
+    }
+
+    const originalClientId = process.env.RAPIDO_CASH_MP_CLIENT_ID;
+    const originalClientSecret = process.env.RAPIDO_CASH_MP_CLIENT_SECRET;
+    process.env.RAPIDO_CASH_MP_CLIENT_ID = "test-mp-client-id";
+    process.env.RAPIDO_CASH_MP_CLIENT_SECRET = "test-mp-client-secret";
+
+    try {
+      const openId = `test-reconnect-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+      const [inserted] = await db.insert(users).values({ openId, name: "Motorista Reconexao" });
+      const userId = Number((inserted as any).insertId);
+      const mpUserId = `77${String(Date.now()).slice(-8)}`;
+      const oversizedScope = `offline_access read write ${"scope_".repeat(60)}`;
+
+      const json = (body: unknown) =>
+        new Response(JSON.stringify(body), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+
+      const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+        const url = String(input);
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (url.endsWith("/oauth/token")) {
+          return json({
+            access_token: `APP_USR-mock-${Date.now()}-access`,
+            token_type: "bearer",
+            expires_in: 15552000,
+            scope: oversizedScope,
+            user_id: mpUserId,
+            refresh_token: "APP_USR-mock-refresh",
+            public_key: "APP_USR-mock-public-key",
+            live_mode: true,
+          });
+        }
+        if (url.endsWith("/users/me")) {
+          return json({ id: Number(mpUserId), nickname: "MOTORISTA_TESTE", email: "motorista@example.com" });
+        }
+        if (url.endsWith("/pos") && method === "GET") return json({ results: [] });
+        if (url.endsWith("/stores/search")) {
+          return json({ results: [{ id: 55501, external_id: `RCSTORE${mpUserId}`.slice(0, 40) }] });
+        }
+        if (url.endsWith("/v2/pos") && method === "POST") {
+          return json({ id: 99901, external_id: `RCPOS${mpUserId}`.slice(0, 40) });
+        }
+        throw new Error(`Unexpected Mercado Pago request in test: ${method} ${url}`);
+      });
+
+      const connect = async () => {
+        const { authorizeUrl } = await startOAuthForUser({ userId, platform: "native" });
+        const state = new URL(authorizeUrl).searchParams.get("state")!;
+        return completeOAuthCallback({ code: `code-${state.slice(0, 8)}`, state });
+      };
+
+      // First connection inserts the account.
+      await connect();
+      let rows = await db.select().from(mpAccounts).where(eq(mpAccounts.userId, userId));
+      expect(rows).toHaveLength(1);
+      expect(rows[0].status).toBe("connected");
+      expect(rows[0].mpUserId).toBe(mpUserId);
+      expect(rows[0].externalPosId).toBe(`RCPOS${mpUserId}`.slice(0, 40));
+      expect((rows[0].scope ?? "").length).toBeLessThanOrEqual(256);
+
+      const fetchesAfterFirst = fetchMock.mock.calls.length;
+
+      // Reconnecting the same account updates the existing row (no duplicate, no new Store/POS).
+      await connect();
+      rows = await db.select().from(mpAccounts).where(eq(mpAccounts.userId, userId));
+      expect(rows).toHaveLength(1);
+      expect(rows[0].status).toBe("connected");
+      expect(rows[0].mpUserId).toBe(mpUserId);
+      expect(rows[0].externalPosId).toBe(`RCPOS${mpUserId}`.slice(0, 40));
+
+      const status = await getMercadoPagoStatus(userId);
+      expect(status.connected).toBe(true);
+      expect(status.mpUserId).toBe(mpUserId);
+      expect(fetchMock.mock.calls.length).toBe(fetchesAfterFirst + 2); // only token + /users/me
+    } finally {
+      if (originalClientId === undefined) delete process.env.RAPIDO_CASH_MP_CLIENT_ID;
+      else process.env.RAPIDO_CASH_MP_CLIENT_ID = originalClientId;
+      if (originalClientSecret === undefined) delete process.env.RAPIDO_CASH_MP_CLIENT_SECRET;
+      else process.env.RAPIDO_CASH_MP_CLIENT_SECRET = originalClientSecret;
+    }
   });
 
   it("registers and authenticates driver by WhatsApp + password, enforces blocking, and tracks outdated builds", async () => {

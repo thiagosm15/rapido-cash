@@ -34,6 +34,22 @@ import { trpc } from "@/lib/trpc";
 WebBrowser.maybeCompleteAuthSession();
 const RAPIDO_CASH_LOGO = require("@/assets/images/rapidocash-logo.png");
 
+const MP_CONNECT_FAILED_MESSAGE = "Não foi possível conectar. Tente de novo.";
+
+/** Technical signatures (SQL, API, tokens, URLs, e-mails) must never reach the driver screen. */
+const TECHNICAL_ERROR_PATTERN =
+  /(sql|select\s|insert\s|update\s|delete\s|duplicate|constraint|column|syntax|fetch failed|network|econn|er_|at row|token|app_usr|bearer|https?:\/\/|\S+@\S+|stack|\bzod\b|\[object)/i;
+
+const safeMessage = (err: unknown, fallback: string) => {
+  if (!(err instanceof Error)) return fallback;
+  const message = (err.message ?? "").trim();
+  if (!message || message.length > 140 || TECHNICAL_ERROR_PATTERN.test(message)) return fallback;
+  return message;
+};
+
+const mpConnectionErrorText = (reason: string | null | undefined) =>
+  reason === "canceled" ? "Autorização cancelada. Tente de novo quando quiser." : MP_CONNECT_FAILED_MESSAGE;
+
 type IconName = keyof typeof Ionicons.glyphMap;
 type ScreenName =
   | "home"
@@ -701,11 +717,7 @@ const PixScreen = ({
       setChargeFeeCents(created.feeCents);
       setChargeTotalCents(created.totalAmountCents);
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : "Não foi possível gerar o QR Code no Mercado Pago.",
-      );
+      setErrorMsg(safeMessage(err, "Não foi possível gerar o Pix agora. Tente de novo."));
     }
   }, [activeRide, createPixMutation, isAuthenticated, mpConnected]);
 
@@ -978,9 +990,7 @@ const CashScreen = ({
         mpOrderId: null,
       });
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : "Não foi possível registrar o pagamento em dinheiro.",
-      );
+      setErrorMsg(safeMessage(err, "Não foi possível registrar o pagamento em dinheiro."));
     }
   };
 
@@ -1808,7 +1818,7 @@ export default function HomeScreen() {
       if (initialWebMpStatus) {
         return {
           type: "error",
-          text: "Não foi possível concluir a autorização do Mercado Pago.",
+          text: MP_CONNECT_FAILED_MESSAGE,
         };
       }
       return null;
@@ -1904,7 +1914,7 @@ export default function HomeScreen() {
         } else {
           setMpBanner({
             type: "error",
-            text: mpReasonParam || "Não foi possível concluir a autorização do Mercado Pago.",
+            text: mpConnectionErrorText(mpReasonParam),
           });
         }
         setScreen("settings");
@@ -1959,7 +1969,7 @@ export default function HomeScreen() {
           } else {
             setMpBanner({
               type: "error",
-              text: reason || "Não foi possível concluir a autorização do Mercado Pago.",
+              text: mpConnectionErrorText(reason),
             });
           }
           utils.mercadopago.status.refetch().catch(() => undefined);
@@ -2034,21 +2044,16 @@ export default function HomeScreen() {
         } else {
           setMpBanner({
             type: "error",
-            text:
-              parsed.searchParams.get("reason") ||
-              "Autorização do Mercado Pago não concluída.",
+            text: mpConnectionErrorText(parsed.searchParams.get("reason")),
           });
         }
       }
       await utils.mercadopago.status.refetch();
       await utils.driver.dashboard.invalidate();
-    } catch (err) {
+    } catch {
       setMpBanner({
         type: "error",
-        text:
-          err instanceof Error
-            ? err.message
-            : "Não foi possível iniciar a autorização do Mercado Pago.",
+        text: MP_CONNECT_FAILED_MESSAGE,
       });
     } finally {
       setMpActionPending(false);

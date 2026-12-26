@@ -30,6 +30,57 @@ const OAUTH_STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const TOKEN_REFRESH_BUFFER_MS = 5 * 60 * 1000; // 5 minutes
 const PIX_EXPIRATION_MS = 15 * 60 * 1000; // 15 minutes
 const BRT_OFFSET_MS = -3 * 60 * 60 * 1000; // America/Sao_Paulo (UTC-3)
+const MAX_EXPIRES_IN_SEC = 8 * 365 * 24 * 60 * 60; // Keep timestamps inside MySQL TIMESTAMP range.
+
+/**
+ * Column limits of mp_accounts. Values from Mercado Pago (e.g. `scope`) can exceed them,
+ * which previously made the INSERT fail with "Data too long" and left the account disconnected.
+ */
+const MP_ACCOUNT_LIMITS = {
+  mpUserId: 64,
+  mpEmail: 320,
+  mpNickname: 128,
+  publicKey: 256,
+  scope: 256,
+  storeId: 64,
+  externalStoreId: 64,
+  posId: 64,
+  externalPosId: 64,
+} as const;
+
+function fitVarchar(value: unknown, max: number): string | null {
+  if (value === null || value === undefined) return null;
+  const text = String(value).trim();
+  if (!text) return null;
+  return text.length > max ? text.slice(0, max) : text;
+}
+
+function computeTokenExpiresAt(expiresInSec: unknown): Date {
+  const seconds = Number(expiresInSec);
+  const safeSeconds =
+    Number.isFinite(seconds) && seconds > 60
+      ? Math.min(Math.floor(seconds), MAX_EXPIRES_IN_SEC)
+      : 180 * 24 * 60 * 60;
+  return new Date(Date.now() + safeSeconds * 1000);
+}
+
+function isDuplicateEntryError(error: unknown): boolean {
+  const code = (error as { code?: string } | null)?.code;
+  const causeCode = (error as { cause?: { code?: string } } | null)?.cause?.code;
+  return code === "ER_DUP_ENTRY" || causeCode === "ER_DUP_ENTRY";
+}
+
+/**
+ * Server-only diagnostic logging. Never logs tokens, e-mails or request bodies.
+ */
+export function logServerError(context: string, error: unknown) {
+  const err = error as { code?: string; sqlMessage?: string; message?: string } | null;
+  const code = err?.code ?? (error as { cause?: { code?: string } } | null)?.cause?.code ?? "unknown";
+  const detail = String(err?.sqlMessage ?? err?.message ?? "unknown error")
+    .split("\n")[0]
+    .slice(0, 200);
+  console.error(`[MercadoPago] ${context} failed (code=${code}): ${detail}`);
+}
 
 function requireDb(db: Awaited<ReturnType<typeof getDb>>) {
   if (!db) {
@@ -256,79 +307,91 @@ export async function completeOAuthCallback(params: { code: string; state: strin
   });
 
   const mpUserId = String(tokenData.user_id);
+  const safeMpUserId = fitVarchar(mpUserId, MP_ACCOUNT_LIMITS.mpUserId);
+  if (!safeMpUserId) {
+    throw new Error("O Mercado Pago não retornou a identificação da conta autorizada.");
+  }
   let mpEmail: string | null = null;
   let mpNickname: string | null = null;
 
   try {
     const profile = await mpClient.getSellerProfile(tokenData.access_token);
-    mpEmail = profile.email ?? null;
-    mpNickname = profile.nickname ?? null;
-  } catch {
+    mpEmail = fitVarchar(profile.email, MP_ACCOUNT_LIMITS.mpEmail);
+    mpNickname = fitVarchar(profile.nickname, MP_ACCOUNT_LIMITS.mpNickname);
+  } catch (error) {
+    logServerError("seller profile", error);
     // Seller profile enrichment is non-fatal.
   }
+
+  const existingRows = await db
+    .select()
+    .from(mpAccounts)
+    .where(eq(mpAccounts.userId, stateRow.userId))
+    .limit(1);
+  const existing = existingRows[0];
+  const sameSeller = Boolean(existing && existing.mpUserId === safeMpUserId);
 
   let provisioned: mpClient.ProvisionedPos | null = null;
   try {
     provisioned = await mpClient.ensureStoreAndPos({
       accessToken: tokenData.access_token,
-      mpUserId,
+      mpUserId: safeMpUserId,
+      // Reconnecting the same seller reuses its existing Rapido Cash store/POS.
+      existingExternalPosId: sameSeller ? existing?.externalPosId ?? null : null,
+      existingStoreId: sameSeller ? existing?.storeId ?? null : null,
+      existingExternalStoreId: sameSeller ? existing?.externalStoreId ?? null : null,
+      existingPosId: sameSeller ? existing?.posId ?? null : null,
     });
-  } catch {
+  } catch (error) {
+    logServerError("store/pos provisioning", error);
     // Store/POS can still be provisioned lazily on first QR creation or configured in Ajustes.
   }
 
-  const expiresInSec = Number(tokenData.expires_in) || 180 * 24 * 60 * 60;
-  const expiresAt = new Date(Date.now() + expiresInSec * 1000);
+  const expiresAt = computeTokenExpiresAt(tokenData.expires_in);
   const accessTokenEncrypted = encryptSecret(tokenData.access_token);
   const refreshTokenEncrypted = tokenData.refresh_token
     ? encryptSecret(tokenData.refresh_token)
     : null;
 
-  await db
-    .insert(mpAccounts)
-    .values({
-      userId: stateRow.userId,
-      mpUserId,
-      mpEmail,
-      mpNickname,
-      publicKey: tokenData.public_key ?? null,
-      scope: tokenData.scope ?? null,
-      liveMode: tokenData.live_mode === false ? 0 : 1,
-      accessTokenEncrypted,
-      refreshTokenEncrypted,
-      expiresAt,
-      storeId: provisioned?.storeId ?? null,
-      externalStoreId: provisioned?.externalStoreId ?? null,
-      posId: provisioned?.posId ?? null,
-      externalPosId: provisioned?.externalPosId ?? null,
-      status: "connected",
-      connectedAt: now,
-    })
-    .onDuplicateKeyUpdate({
-      set: {
-        mpUserId,
-        mpEmail,
-        mpNickname,
-        publicKey: tokenData.public_key ?? null,
-        scope: tokenData.scope ?? null,
-        liveMode: tokenData.live_mode === false ? 0 : 1,
-        accessTokenEncrypted,
-        refreshTokenEncrypted,
-        expiresAt,
-        storeId: provisioned?.storeId ?? null,
-        externalStoreId: provisioned?.externalStoreId ?? null,
-        posId: provisioned?.posId ?? null,
-        externalPosId: provisioned?.externalPosId ?? null,
-        status: "connected",
-        connectedAt: now,
-      },
-    });
+  const normalized = {
+    mpUserId: safeMpUserId,
+    mpEmail,
+    mpNickname,
+    publicKey: fitVarchar(tokenData.public_key, MP_ACCOUNT_LIMITS.publicKey),
+    scope: fitVarchar(tokenData.scope, MP_ACCOUNT_LIMITS.scope),
+    liveMode: tokenData.live_mode === false ? 0 : 1,
+    accessTokenEncrypted,
+    refreshTokenEncrypted,
+    expiresAt,
+    storeId: provisioned?.storeId ?? null,
+    externalStoreId: provisioned?.externalStoreId ?? null,
+    posId: provisioned?.posId ?? null,
+    externalPosId: provisioned?.externalPosId ?? null,
+    status: "connected" as const,
+    connectedAt: now,
+  };
+
+  // One row per driver: update the existing row instead of inserting a duplicate.
+  // A fallback INSERT covers a row created concurrently between the SELECT and UPDATE.
+  const updateExisting = async () =>
+    db.update(mpAccounts).set(normalized).where(eq(mpAccounts.userId, stateRow.userId));
+
+  if (existing) {
+    await updateExisting();
+  } else {
+    try {
+      await db.insert(mpAccounts).values({ userId: stateRow.userId, ...normalized });
+    } catch (error) {
+      if (!isDuplicateEntryError(error)) throw error;
+      await updateExisting();
+    }
+  }
 
   return {
     userId: stateRow.userId,
     platform: stateRow.platform as "native" | "web",
     returnOrigin: stateRow.returnOrigin,
-    mpUserId,
+    mpUserId: safeMpUserId,
   };
 }
 
