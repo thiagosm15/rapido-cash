@@ -92,7 +92,9 @@ class RapidocashAccessibilityModule(private val context: ReactApplicationContext
         try {
             val component = ComponentName(context, RapidocashAccessibilityService::class.java)
             val uri = Uri.parse("package:${context.packageName}/${component.shortClassName}")
-            val intent = Intent(Settings.ACTION_ACCESSIBILITY_DETAILS_SETTINGS)
+            // String literal instead of Settings.ACTION_ACCESSIBILITY_DETAILS_SETTINGS: the constant
+            // is missing from some compile SDKs and broke the release build.
+            val intent = Intent(ACCESSIBILITY_DETAILS_SETTINGS)
                 .setData(uri)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(intent)
@@ -101,5 +103,9 @@ class RapidocashAccessibilityModule(private val context: ReactApplicationContext
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(fallback)
         }
+    }
+
+    private companion object {
+        const val ACCESSIBILITY_DETAILS_SETTINGS = "android.settings.ACCESSIBILITY_DETAILS_SETTINGS"
     }
 }

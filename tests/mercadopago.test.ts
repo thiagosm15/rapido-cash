@@ -413,7 +413,10 @@ describe("Mercado Pago & Driver DB flows (isolated DB)", () => {
 
     await setDriverBlocked(reg1.user.id, false);
     const overview = await getAdminOverview();
-    expect(overview.latestAppVersion).toBe("1.0.5");
+    // Other drivers (real or left by earlier runs) may be on a newer build, so only check that
+    // the newest registered version is at least 1.0.5 and that the older 1.0.2 is outdated.
+    expect(overview.latestAppVersion).not.toBeNull();
+    expect(compareSemver(overview.latestAppVersion ?? "0.0.0", "1.0.5")).toBeGreaterThanOrEqual(0);
     expect(compareSemver("1.0.2", "1.0.5")).toBeLessThan(0);
     const carlos = overview.drivers.find((d) => d.id === reg1.user.id);
     expect(carlos?.isOutdated).toBe(true);
@@ -427,6 +430,9 @@ describe("Mercado Pago & Driver DB flows (isolated DB)", () => {
     await setPlatformPixFee(150); // R$ 1,50 live fee
 
     const openId = `test-split-${Date.now()}`;
+    // Order ids are unique in the database, so each run needs its own pair.
+    const orderId = `ORD_SPLIT_${Date.now()}`;
+    const paymentId = `PAY_SPLIT_${Date.now()}`;
     const [inserted] = await db.insert(users).values({ openId, name: "Motorista Split" });
     const userId = Number((inserted as any).insertId);
 
@@ -444,11 +450,11 @@ describe("Mercado Pago & Driver DB flows (isolated DB)", () => {
       capturedPayload = JSON.parse(String(init?.body || "{}"));
       return new Response(
         JSON.stringify({
-          id: "ORD_SPLIT_01",
+          id: orderId,
           status: "created",
           status_detail: "created",
           type_response: { qr_data: "00020126580014BR.GOV.BCB.PIX.SPLIT" },
-          transactions: { payments: [{ id: "PAY_SPLIT_01", status: "created" }] },
+          transactions: { payments: [{ id: paymentId, status: "created" }] },
         }),
         { status: 201, headers: { "Content-Type": "application/json" } },
       );

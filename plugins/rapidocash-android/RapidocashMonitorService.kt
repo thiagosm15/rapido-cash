@@ -28,6 +28,7 @@ class RapidocashMonitorService : Service() {
         const val CHANNEL_ID = "rapidocash_monitor"
         const val NOTIFICATION_ID = 4242
         const val ACTION_REFRESH = "__PACKAGE__.accessibility.MONITOR_REFRESH"
+        private const val ACCESSIBILITY_DETAILS_SETTINGS = "android.settings.ACCESSIBILITY_DETAILS_SETTINGS"
         private const val CHECK_INTERVAL_MS = 15_000L
 
         fun start(context: Context) {
@@ -100,11 +101,19 @@ class RapidocashMonitorService : Service() {
     }
 
     private fun settingsIntent(): PendingIntent {
-        val component = ComponentName(this, RapidocashAccessibilityService::class.java)
-        val uri = Uri.parse("package:$packageName/${component.shortClassName}")
-        val settingsIntent = Intent(Settings.ACTION_ACCESSIBILITY_DETAILS_SETTINGS)
-            .setData(uri)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        // String literal instead of Settings.ACTION_ACCESSIBILITY_DETAILS_SETTINGS: the constant
+        // is missing from some compile SDKs and broke the release build. Older Android versions
+        // without the details screen go to the accessibility list instead.
+        val settingsIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val component = ComponentName(this, RapidocashAccessibilityService::class.java)
+            val uri = Uri.parse("package:$packageName/${component.shortClassName}")
+            Intent(ACCESSIBILITY_DETAILS_SETTINGS)
+                .setData(uri)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        } else {
+            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
         return PendingIntent.getActivity(
             this,
             1,
