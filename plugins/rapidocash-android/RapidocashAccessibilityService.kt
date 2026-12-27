@@ -449,21 +449,24 @@ class RapidocashAccessibilityService : AccessibilityService() {
     }
 
     private fun openRapidoCash(uri: Uri) {
+        // A launcher intent (getLaunchIntentForPackage) is ACTION_MAIN: with the app already
+        // open, Expo Router ignores its data and only brings the start screen forward, losing
+        // the capture. ACTION_VIEW + package goes through the VIEW intent filter, so the
+        // activity receives the link in onNewIntent (app open/background) or onCreate (closed).
         try {
-            val launch = packageManager.getLaunchIntentForPackage(packageName)
-            val intent = launch ?: Intent(Intent.ACTION_VIEW, uri).setPackage(packageName)
-            intent.data = uri
+            val intent = Intent(Intent.ACTION_VIEW, uri).setPackage(packageName)
             intent.addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                    Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED,
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP,
             )
             startActivity(intent)
         } catch (_: Exception) {
             try {
-                val fallback = Intent(Intent.ACTION_VIEW, uri).setPackage(packageName)
-                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                // Last resort: open the app without the value; the floating button can be used.
+                val fallback = packageManager.getLaunchIntentForPackage(packageName)
+                    ?: Intent(Intent.ACTION_VIEW, uri).setPackage(packageName)
+                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 startActivity(fallback)
             } catch (_: Exception) {
                 // Nothing else can be done without the user reopening the app.
