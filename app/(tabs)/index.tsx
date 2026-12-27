@@ -60,6 +60,38 @@ const safeMessage = (err: unknown, fallback: string) => {
 const mpConnectionErrorText = (reason: string | null | undefined) =>
   reason === "canceled" ? "Autorização cancelada. Tente de novo quando quiser." : MP_CONNECT_FAILED_MESSAGE;
 
+/** Plain-language reason shown in the reading diagnostics (values come from the Android service). */
+const rideReasonText = (reason: string | null | undefined): string => {
+  switch (reason) {
+    case "capturado":
+      return "valor capturado, Pix aberto sozinho.";
+    case "botão flutuante":
+      return "valor lido pelo botão flutuante.";
+    case "botão flutuante sem marcador":
+      return "botão flutuante: valor lido, mas a tela não mostra o marcador final.";
+    case "lendo":
+      return "valor na tela, confirmando antes de abrir.";
+    case "repetido":
+      return "mesma corrida já cobrada nos últimos 60 segundos.";
+    case "aguardando":
+      return "aguardando alguns segundos após a última cobrança.";
+    case "sem marcador final":
+      return "tela sem marcador de corrida finalizada, por isso não abre sozinho.";
+    case "corrida em andamento":
+      return "corrida ainda em andamento, por isso não abre.";
+    case "sem valor":
+      return "marcador encontrado, mas nenhum valor legível.";
+    case "tela sem texto":
+      return "a tela do aplicativo não expõe texto para leitura.";
+    case "pacote não cadastrado":
+      return "o aplicativo em uso ainda não está na lista de pacotes.";
+    case "nenhuma janela lida":
+      return "nenhuma janela do aplicativo foi encontrada.";
+    default:
+      return "ainda sem leitura desta tela.";
+  }
+};
+
 type IconName = keyof typeof Ionicons.glyphMap;
 type ScreenName =
   | "home"
@@ -1635,18 +1667,47 @@ const AccessibilityScreen = ({
               : `Pix aberto sozinho com ${moneyFromCents(Math.round(Number(lastCapture.amount) * 100))} · ${captureApp}.`
             : "Nenhuma corrida lida ainda. Finalize uma corrida em um dos aplicativos ligados nos Ajustes ou toque no botão flutuante."}
         </Text>
-        {rideScreen && !rideScreen.captured ? (
-          <Text style={styles.accessibilityBody}>
-            Tela de corrida vista no {screenApp}:{" "}
-            {rideScreen.reason === "corrida em andamento"
-              ? "ainda em andamento."
-              : rideScreen.reason === "sem valor"
-                ? "sem valor legível."
-                : rideScreen.reason === "lendo"
-                  ? "valor sendo confirmado."
-                  : "aplicativo ainda não reconhecido. Toque no botão flutuante para cobrar."}
-            {rideScreen.marker ? ` (${rideScreen.marker})` : ""}
-          </Text>
+        {rideScreen ? (
+          <View style={styles.diagDetail}>
+            <View style={styles.diagRow}>
+              <Icon name="code-slash-outline" size={14} color={COLORS.muted} />
+              <Text style={styles.diagLabel}>Pacote lido</Text>
+              <Text style={styles.diagValue} numberOfLines={2}>
+                {rideScreen.package}
+              </Text>
+            </View>
+            {rideScreen.windows && rideScreen.windows.length > 0 ? (
+              <View style={styles.diagRow}>
+                <Icon name="albums-outline" size={14} color={COLORS.muted} />
+                <Text style={styles.diagLabel}>Janelas na tela</Text>
+                <Text style={styles.diagValue} numberOfLines={3}>
+                  {rideScreen.windows.join(", ")}
+                </Text>
+              </View>
+            ) : null}
+            <View style={styles.diagRow}>
+              <Icon name="bookmark-outline" size={14} color={COLORS.muted} />
+              <Text style={styles.diagLabel}>Marcador final</Text>
+              <Text style={styles.diagValue} numberOfLines={2}>
+                {rideScreen.marker ?? "Não encontrado"}
+              </Text>
+            </View>
+            <View style={styles.diagRow}>
+              <Icon name="list-outline" size={14} color={COLORS.muted} />
+              <Text style={styles.diagLabel}>Valores na tela</Text>
+              <Text style={styles.diagValue} numberOfLines={3}>
+                {rideScreen.amounts.length > 0
+                  ? rideScreen.amounts
+                      .map((value) => moneyFromCents(Math.round(Number(value) * 100)))
+                      .join(", ")
+                  : "Nenhum"}
+              </Text>
+            </View>
+            <Text style={styles.accessibilityBody}>
+              Última tela de {screenApp ?? rideScreen.package}: {rideReasonText(rideScreen.reason)} ({" "}
+              {shortTime(rideScreen.time)})
+            </Text>
+          </View>
         ) : null}
         {unknownApps.length > 0 ? (
           <Text style={styles.accessibilityBody}>
@@ -3142,6 +3203,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: COLORS.border,
   },
+  diagDetail: { marginTop: 6 },
   diagLabel: { flex: 1, color: COLORS.muted, fontSize: 12 },
   diagValue: {
     color: COLORS.text,

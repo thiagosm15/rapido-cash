@@ -2,6 +2,16 @@ import { describe, expect, it } from "vitest";
 import { appNameFromPackage, parseCaptureAmount, parseCaptureQuery } from "../lib/ride-capture";
 
 describe("Ride capture deep link", () => {
+  it("maps the exact driver app packages", () => {
+    expect(appNameFromPackage("br.com.devbase.rapidocar.prestador")).toBe("RapidoCar");
+    expect(appNameFromPackage("com.app99.driver")).toBe("99");
+    expect(appNameFromPackage("br.com.devbase.logurbano.prestador")).toBe("LOG Urbano");
+    expect(appNameFromPackage("br.com.moovecar.taxi.drivermachine")).toBe("MooveCar");
+    expect(appNameFromPackage("br.com.urbanonorte.taxi.drivermachine")).toBe("Urbano Norte");
+    expect(appNameFromPackage("br.com.televomobilearaxa.taxi.drivermachine")).toBe("Te Levo");
+    expect(appNameFromPackage("com.android.chrome")).toBeNull();
+  });
+
   it("parses amount + source sent by the Android accessibility service", () => {
     expect(parseCaptureQuery({ amount: "23.45", source: "br.com.rapidocar.motorista" })).toEqual({
       amountCents: 2345,

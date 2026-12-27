@@ -40,6 +40,8 @@ export type AccessibilityRideScreen = {
   known: boolean;
   marker: string | null;
   amounts: number[];
+  /** Every window package the service saw on the last read (top window first). */
+  windows?: string[];
   captured: boolean;
   reason: string;
   sample: string;

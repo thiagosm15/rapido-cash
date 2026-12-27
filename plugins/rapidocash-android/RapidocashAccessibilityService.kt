@@ -20,8 +20,10 @@ import org.json.JSONObject
  * on the Pix screen already filled with that value. Also keeps the round floating button that
  * opens the charge manually when the automatic read misses.
  *
- * Detection runs on accessibility events and on a short timer, so a completion screen that
- * fires no useful event (or coalesced events) is still read.
+ * The screen is read from every window the accessibility service can see, not only from
+ * rootInActiveWindow: the floating button itself is a window on top, so the active window can
+ * be the Rápido Cash overlay instead of the driver app. The window whose package is a
+ * supported driver app (exact package name) is the one read.
  */
 class RapidocashAccessibilityService : AccessibilityService() {
 
@@ -33,25 +35,41 @@ class RapidocashAccessibilityService : AccessibilityService() {
         const val KEY_LAST_RIDE_SCREEN = "last_ride_screen"
         const val KEY_LAST_FOCUS = "last_focus"
 
+        const val REASON_CAPTURED = "capturado"
+        const val REASON_READING = "lendo"
+        const val REASON_REPEATED = "repetido"
+        const val REASON_COOLDOWN = "aguardando"
+        const val REASON_NO_MARKER = "sem marcador final"
+        const val REASON_ACTIVE_RIDE = "corrida em andamento"
+        const val REASON_NO_AMOUNT = "sem valor"
+        const val REASON_NO_TEXT = "tela sem texto"
+        const val REASON_UNSUPPORTED = "pacote não cadastrado"
+        const val REASON_NO_WINDOW = "nenhuma janela lida"
+        const val REASON_MANUAL = "botão flutuante"
+        const val REASON_MANUAL_NO_MARKER = "botão flutuante sem marcador"
+
         @Volatile
         var connected = false
             private set
 
-        /** Package prefixes of supported ride apps (RapidoCar uses several package variants). */
-        val MONITORED_PREFIXES = listOf(
-            "com.taxis99",
-            "com.99.taxi",
-            "didiglobal.com.didi99",
-            "rapido",
-            "rapidocar",
-            "logurbano",
-            "log.urbano",
-            "moovecar",
-            "moove.car",
-            "urbanonorte",
-            "urbano.norte",
-            "televo",
-            "te.levo",
+        /**
+         * Exact driver app package names from Google Play. The automatic capture only runs for
+         * these packages; the RapidoCar prefix covers other package variants of the same app.
+         */
+        val SUPPORTED_PACKAGES: Map<String, String> = linkedMapOf(
+            "com.app99.driver" to "99",
+            "com.taxis99" to "99",
+            "br.com.devbase.rapidocar.prestador" to "RapidoCar",
+            "br.com.devbase.logurbano.prestador" to "LOG Urbano",
+            "br.com.logurbano.driver" to "LOG Urbano",
+            "br.com.moovecar.taxi.drivermachine" to "MooveCar",
+            "br.com.urbanonorte.taxi.drivermachine" to "Urbano Norte",
+            "br.com.televomobilearaxa.taxi.drivermachine" to "Te Levo",
+        )
+
+        /** Families of the same app published under another suffix. */
+        val SUPPORTED_PREFIXES: List<Pair<String, String>> = listOf(
+            "br.com.devbase.rapidocar." to "RapidoCar",
         )
 
         /** Texts of the ride-completion screen, in any supported app. */
@@ -81,7 +99,6 @@ class RapidocashAccessibilityService : AccessibilityService() {
             "ganhos da corrida",
             "ganhos da viagem",
             "corrida paga",
-            "viagem paga",
             "forma de pagamento",
         )
 
@@ -100,7 +117,7 @@ class RapidocashAccessibilityService : AccessibilityService() {
             "aceite a viagem",
         )
 
-        /** Ride words that let an unknown app be treated as a driver app on a completion screen. */
+        /** Ride words that make an unknown app worth showing in the diagnostics. */
         private val RIDE_WORDS = listOf("viagem", "corrida", "passageiro", "destino", "tarifa")
 
         private val AMOUNT_PATTERN = Regex("(?:R\\$\\s*)?(\\d{1,3}(?:\\.\\d{3})*,\\d{2}|\\d{2,5},\\d{2})")
@@ -134,23 +151,15 @@ class RapidocashAccessibilityService : AccessibilityService() {
             }
         }
 
-        fun isMonitored(packageName: String): Boolean {
-            val pkg = packageName.lowercase(Locale.ROOT)
-            return MONITORED_PREFIXES.any { pkg.contains(it) }
+        /** Exact package (or known variant) of a supported driver app. */
+        fun appNameFor(packageName: String?): String? {
+            if (packageName == null) return null
+            val pkg = packageName.trim().lowercase(Locale.ROOT)
+            SUPPORTED_PACKAGES[pkg]?.let { return it }
+            return SUPPORTED_PREFIXES.firstOrNull { pkg.startsWith(it.first) }?.second
         }
 
-        fun appNameFor(packageName: String): String? {
-            val pkg = packageName.lowercase(Locale.ROOT)
-            return when {
-                pkg.contains("taxis99") || pkg.contains("99.taxi") || pkg.contains("didi99") -> "99"
-                pkg.contains("rapido") -> "RapidoCar"
-                pkg.contains("logurbano") || pkg.contains("log.urbano") -> "LOG Urbano"
-                pkg.contains("moove") -> "MooveCar"
-                pkg.contains("urbanonorte") || pkg.contains("urbano.norte") -> "Urbano Norte"
-                pkg.contains("televo") || pkg.contains("te.levo") -> "Te Levo"
-                else -> null
-            }
-        }
+        fun isMonitored(packageName: String?): Boolean = appNameFor(packageName) != null
 
         fun readPrefs(context: Context) =
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -159,6 +168,13 @@ class RapidocashAccessibilityService : AccessibilityService() {
         private const val SCHEME = "__SCHEME__"
     }
 
+    /** One screen read: which window package was read, its text and every window seen. */
+    private class ScreenRead(
+        val packageName: String?,
+        val text: String,
+        val windows: List<String>,
+    )
+
     private val handler = Handler(Looper.getMainLooper())
     private var lastKey: String? = null
     private var lastSentAt = 0L
@@ -166,14 +182,11 @@ class RapidocashAccessibilityService : AccessibilityService() {
     private var pendingSince = 0L
     private var lastFocusPackage: String? = null
     private var evaluating = false
+    private var lastUnknownLogged: String? = null
 
     private val ticker = object : Runnable {
         override fun run() {
-            try {
-                tick()
-            } catch (_: Exception) {
-                // The timer must survive any single failure.
-            }
+            safeTick()
             handler.postDelayed(this, TICK_MS)
         }
     }
@@ -204,34 +217,130 @@ class RapidocashAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         val sourcePackage = event.packageName?.toString() ?: return
         if (sourcePackage == packageName) return
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            updateFocus(sourcePackage)
+        when (event.eventType) {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
+            AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED,
+            -> safeTick()
         }
-        if (!isMonitored(sourcePackage)) return
-        evaluate(sourcePackage)
     }
 
-    /** Timer path: finds the app on screen even when its completion screen fires no event. */
+    /** Timer and event path: reads the supported window on screen, if any. */
+    private fun safeTick() {
+        try {
+            tick()
+        } catch (_: Exception) {
+            // The timer must survive any single failure.
+        }
+    }
+
     private fun tick() {
         if (!connected) return
-        val root = try {
-            rootInActiveWindow
+        val screen = readScreen()
+        val topPackage = screen.windows.firstOrNull()
+        if (topPackage != null && topPackage != packageName) updateFocus(topPackage)
+        updateBubble()
+        val pkg = screen.packageName ?: return
+        if (pkg == packageName) return
+        if (isMonitored(pkg)) {
+            lastUnknownLogged = null
+            evaluate(pkg, screen.text)
+        } else if (lastUnknownLogged != pkg) {
+            val normalized = screen.text.lowercase(Locale.ROOT)
+            if (looksLikeRideScreen(normalized)) {
+                // Unsupported app with ride words: keep it in the diagnostics for support.
+                lastUnknownLogged = pkg
+                rememberRideScreen(
+                    pkg,
+                    normalized,
+                    FINAL_MARKERS.firstOrNull { normalized.contains(it) },
+                    amountsIn(screen.text),
+                    false,
+                    REASON_UNSUPPORTED,
+                    screen.windows,
+                )
+            }
+        }
+    }
+
+    /**
+     * Reads every window the service can see and picks the one to read: the first supported
+     * driver app window (windows are listed with the top one first). Windows of this app (the
+     * floating button overlay) are skipped. Without a supported window the first other window
+     * is returned for the diagnostics only.
+     */
+    private fun readScreen(): ScreenRead {
+        val seen = ArrayList<String>()
+        var target: String? = null
+        val texts = HashMap<String, StringBuilder>()
+
+        try {
+            val list = windows ?: emptyList()
+            for (window in list) {
+                val root = windowRoot(window) ?: continue
+                try {
+                    val pkg = root.packageName?.toString() ?: continue
+                    seen.add(pkg)
+                    if (pkg == packageName) continue
+                    if (target == null || (!isMonitored(target) && isMonitored(pkg))) {
+                        target = pkg
+                    }
+                    if (texts[pkg] == null) texts[pkg] = StringBuilder()
+                } finally {
+                    root.recycle()
+                }
+            }
+            val chosen = target
+            if (chosen != null) {
+                for (window in list) {
+                    val root = windowRoot(window) ?: continue
+                    try {
+                        if (root.packageName?.toString() == chosen) {
+                            texts[chosen]?.let { collectNode(root, it, 0) }
+                        }
+                    } finally {
+                        root.recycle()
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // Some apps block window listing; fall back to the active window below.
+        }
+
+        if (target == null) {
+            val root = try {
+                rootInActiveWindow
+            } catch (_: Exception) {
+                null
+            }
+            if (root != null) {
+                try {
+                    val pkg = root.packageName?.toString()
+                    if (pkg != null) {
+                        if (seen.isEmpty()) seen.add(pkg)
+                        if (pkg != packageName) {
+                            target = pkg
+                            val builder = StringBuilder()
+                            collectNode(root, builder, 0)
+                            texts[pkg] = builder
+                        }
+                    }
+                } finally {
+                    root.recycle()
+                }
+            }
+        }
+
+        val chosen = target
+        return ScreenRead(chosen, chosen?.let { texts[it]?.toString() } ?: "", seen)
+    }
+
+    private fun windowRoot(window: android.view.accessibility.AccessibilityWindowInfo): AccessibilityNodeInfo? =
+        try {
+            window.root
         } catch (_: Exception) {
             null
-        } ?: run {
-            updateBubble()
-            return
         }
-        val focused = try {
-            root.packageName?.toString()
-        } finally {
-            root.recycle()
-        }
-        updateBubble()
-        if (focused == null || focused == packageName) return
-        updateFocus(focused)
-        evaluate(focused)
-    }
 
     private fun updateFocus(packageName: String) {
         if (packageName == lastFocusPackage) return
@@ -255,21 +364,27 @@ class RapidocashAccessibilityService : AccessibilityService() {
         }
     }
 
-    /** Floating button: read the screen right now and open the Pix screen. */
+    /**
+     * Floating button: read the driver app window right now and open the Pix screen. On the
+     * final screen the highest value is used even if no marker is found; with nothing readable
+     * the Pix screen opens with the value field ready to type.
+     */
     fun onBubbleTapped() {
-        val pkg = try {
-            rootInActiveWindow?.packageName?.toString()
-        } catch (_: Exception) {
-            null
+        val screen = readScreen()
+        val pkg = screen.packageName
+        val normalized = screen.text.lowercase(Locale.ROOT)
+        val marker = FINAL_MARKERS.firstOrNull { normalized.contains(it) }
+        val amounts = amountsIn(screen.text)
+        val amount = amounts.maxOrNull()
+        val reason = when {
+            pkg == null -> REASON_NO_WINDOW
+            !isMonitored(pkg) -> REASON_UNSUPPORTED
+            amount == null -> REASON_NO_AMOUNT
+            marker == null -> REASON_MANUAL_NO_MARKER
+            else -> REASON_MANUAL
         }
-        var amount: Double? = null
-        var marker: String? = null
-        if (pkg != null && pkg != packageName) {
-            val text = collectScreenText(null, pkg)
-            val normalized = text.lowercase(Locale.ROOT)
-            marker = FINAL_MARKERS.firstOrNull { normalized.contains(it) }
-            amount = amountsIn(text).maxOrNull()
-            rememberRideScreen(pkg, normalized, marker, amountsIn(text), true, "manual")
+        if (pkg != null) {
+            rememberRideScreen(pkg, normalized, marker, amounts, amount != null, reason, screen.windows)
         }
         val amountParam = amount?.let { String.format(Locale.US, "%.2f", it) }
         saveCapture(pkg ?: "manual", amountParam ?: "0.00", marker ?: "manual", amountParam != null, true)
@@ -284,33 +399,33 @@ class RapidocashAccessibilityService : AccessibilityService() {
         openRapidoCash(uri)
     }
 
-    private fun evaluate(sourcePackage: String) {
+    private fun looksLikeRideScreen(normalized: String): Boolean =
+        FINAL_MARKERS.any { normalized.contains(it) } || RIDE_WORDS.any { normalized.contains(it) }
+
+    private fun evaluate(sourcePackage: String, text: String) {
         if (evaluating || sourcePackage == packageName) return
         evaluating = true
         try {
-            val text = collectScreenText(null, sourcePackage)
-            if (text.length < 6) return
             val normalized = text.lowercase(Locale.ROOT)
-            val monitored = isMonitored(sourcePackage)
-            val rideLike = monitored || RIDE_WORDS.any { normalized.contains(it) }
-
+            if (normalized.length < 6) {
+                rememberRideScreen(sourcePackage, normalized, null, emptyList(), false, REASON_NO_TEXT, emptyList())
+                return
+            }
             val marker = FINAL_MARKERS.firstOrNull { normalized.contains(it) }
+            val amounts = amountsIn(text)
             if (marker == null) {
+                // Without the completion marker the Pix never opens on its own.
                 pendingKey = null
+                rememberRideScreen(sourcePackage, normalized, null, amounts, false, REASON_NO_MARKER, emptyList())
                 return
             }
             if (ACTIVE_RIDE_MARKERS.any { normalized.contains(it) }) {
                 pendingKey = null
-                rememberRideScreen(sourcePackage, normalized, marker, emptyList(), false, "corrida em andamento")
+                rememberRideScreen(sourcePackage, normalized, marker, amounts, false, REASON_ACTIVE_RIDE, emptyList())
                 return
             }
-            val amounts = amountsIn(text)
             if (amounts.isEmpty()) {
-                rememberRideScreen(sourcePackage, normalized, marker, amounts, false, "sem valor")
-                return
-            }
-            if (!rideLike) {
-                rememberRideScreen(sourcePackage, normalized, marker, amounts, false, "aplicativo não reconhecido")
+                rememberRideScreen(sourcePackage, normalized, marker, amounts, false, REASON_NO_AMOUNT, emptyList())
                 return
             }
 
@@ -322,17 +437,23 @@ class RapidocashAccessibilityService : AccessibilityService() {
             if (pendingKey != key) {
                 pendingKey = key
                 pendingSince = now
-                rememberRideScreen(sourcePackage, normalized, marker, amounts, false, "lendo")
+                rememberRideScreen(sourcePackage, normalized, marker, amounts, false, REASON_READING, emptyList())
                 return
             }
             if (now - pendingSince < STABLE_MS) return
-            if (key == lastKey && now - lastSentAt < REPEAT_WINDOW_MS) return
-            if (now - lastSentAt < MIN_GAP_MS) return
+            if (key == lastKey && now - lastSentAt < REPEAT_WINDOW_MS) {
+                rememberRideScreen(sourcePackage, normalized, marker, amounts, true, REASON_REPEATED, emptyList())
+                return
+            }
+            if (now - lastSentAt < MIN_GAP_MS) {
+                rememberRideScreen(sourcePackage, normalized, marker, amounts, false, REASON_COOLDOWN, emptyList())
+                return
+            }
             lastKey = key
             lastSentAt = now
 
             val amountParam = String.format(Locale.US, "%.2f", amount)
-            rememberRideScreen(sourcePackage, normalized, marker, amounts, true, "capturado")
+            rememberRideScreen(sourcePackage, normalized, marker, amounts, true, REASON_CAPTURED, emptyList())
             saveCapture(sourcePackage, amountParam, marker, true, false)
 
             val uri = Uri.Builder()
@@ -354,27 +475,6 @@ class RapidocashAccessibilityService : AccessibilityService() {
             .filter { it > 0.0 && it < 10_000.0 }
             .toList()
 
-    private fun collectScreenText(event: AccessibilityEvent?, expectedPackage: String): String {
-        val builder = StringBuilder()
-        try {
-            val root = rootInActiveWindow
-            if (root != null) {
-                val rootPackage = root.packageName?.toString()
-                if (rootPackage == null || rootPackage == expectedPackage) {
-                    collectNode(root, builder, 0)
-                }
-                root.recycle()
-            }
-        } catch (_: Exception) {
-            // Some apps block window content; fall back to the event payload.
-        }
-        if (builder.length < 12 && event != null) {
-            event.text?.forEach { builder.append(' ').append(it) }
-            event.contentDescription?.let { builder.append(' ').append(it) }
-        }
-        return builder.toString()
-    }
-
     private fun collectNode(node: AccessibilityNodeInfo, builder: StringBuilder, depth: Int) {
         if (depth > 40 || builder.length > 12_000) return
         node.text?.let { builder.append(' ').append(it) }
@@ -394,28 +494,32 @@ class RapidocashAccessibilityService : AccessibilityService() {
         amounts: List<Double>,
         captured: Boolean,
         reason: String,
+        windows: List<String>,
     ) {
         val prefs = readPrefs(this)
         prefs.edit().putLong(KEY_LAST_SEEN, System.currentTimeMillis()).apply()
         try {
             val amountList = JSONArray()
             amounts.forEachIndexed { index, amount -> amountList.put(index, amount) }
+            val windowList = JSONArray()
+            windows.forEachIndexed { index, pkg -> windowList.put(index, pkg) }
             val screen = JSONObject()
                 .put("package", sourcePackage)
                 .put("app", appNameFor(sourcePackage) ?: JSONObject.NULL)
                 .put("known", isMonitored(sourcePackage))
                 .put("marker", marker ?: JSONObject.NULL)
                 .put("amounts", amountList)
+                .put("windows", windowList)
                 .put("captured", captured)
                 .put("reason", reason)
-                .put("sample", screenText.trim().take(160))
+                .put("sample", screenText.trim().take(200))
                 .put("time", System.currentTimeMillis())
             prefs.edit().putString(KEY_LAST_RIDE_SCREEN, screen.toString()).apply()
         } catch (_: Exception) {
             // Diagnosis is best effort only.
         }
-        if (isMonitored(sourcePackage) || marker != null) return
-        // Unrecognized app with ride words: keep it for on-device diagnosis.
+        if (isMonitored(sourcePackage) || marker == null) return
+        // Unrecognized app showing a completion screen: keep it for on-device diagnosis.
         try {
             val current = JSONObject(prefs.getString(KEY_RECENT_APPS, "{}") ?: "{}")
             val entry = JSONObject().put("time", System.currentTimeMillis())

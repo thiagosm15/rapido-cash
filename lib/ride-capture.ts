@@ -7,6 +7,15 @@ export type CapturePayload = {
 };
 
 const PACKAGE_TO_APP: Array<[string, string]> = [
+  // Exact driver app packages from Google Play.
+  ["com.app99.driver", "99"],
+  ["com.taxis99", "99"],
+  ["br.com.devbase.rapidocar.", "RapidoCar"],
+  ["br.com.devbase.logurbano.", "LOG Urbano"],
+  ["br.com.logurbano.driver", "LOG Urbano"],
+  ["br.com.moovecar.", "MooveCar"],
+  ["br.com.urbanonorte.", "Urbano Norte"],
+  ["br.com.televomobilearaxa.", "Te Levo"],
   ["taxis99", "99"],
   ["didiglobal.com.didi99", "99"],
   ["rapido", "RapidoCar"],
