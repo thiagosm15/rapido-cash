@@ -8,6 +8,7 @@ type NativeAccessibilityModule = {
     lastCapture: string | null;
     lastRideScreen: string | null;
     lastFocus: string | null;
+    lastBubble: string | null;
     recentApps: string | null;
     lastSeenAt: number;
     batteryOptimizationIgnored: boolean;
@@ -50,6 +51,18 @@ export type AccessibilityRideScreen = {
 
 export type AccessibilityFocus = { package: string; time: number };
 
+/** Last floating button tap, recorded by the Android service. */
+export type AccessibilityBubbleCapture = {
+  package: string | null;
+  app?: string | null;
+  amount: string | null;
+  marker: string | null;
+  hasAmount: boolean;
+  reason: string;
+  windows?: string[];
+  time: number;
+};
+
 export type AccessibilityState = {
   supported: boolean;
   enabled: boolean;
@@ -61,6 +74,7 @@ export type AccessibilityState = {
   lastCapture: AccessibilityCapture | null;
   lastRideScreen: AccessibilityRideScreen | null;
   lastFocus: AccessibilityFocus | null;
+  lastBubble: AccessibilityBubbleCapture | null;
   recentApps: Array<{ package: string; time: number }>;
 };
 
@@ -82,6 +96,7 @@ const UNAVAILABLE: AccessibilityState = {
   lastCapture: null,
   lastRideScreen: null,
   lastFocus: null,
+  lastBubble: null,
   recentApps: [],
 };
 
@@ -101,6 +116,7 @@ export async function getAccessibilityState(): Promise<AccessibilityState> {
       lastCapture: safeJson<AccessibilityCapture | null>(state.lastCapture, null),
       lastRideScreen: safeJson<AccessibilityRideScreen | null>(state.lastRideScreen, null),
       lastFocus: safeJson<AccessibilityFocus | null>(state.lastFocus, null),
+      lastBubble: safeJson<AccessibilityBubbleCapture | null>(state.lastBubble, null),
       recentApps,
     };
   } catch {

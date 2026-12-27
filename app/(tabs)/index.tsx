@@ -22,6 +22,7 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
 import Constants from "expo-constants";
+import * as Application from "expo-application";
 import * as IntentLauncher from "expo-intent-launcher";
 import * as Notifications from "expo-notifications";
 import * as WebBrowser from "expo-web-browser";
@@ -60,6 +61,12 @@ const safeMessage = (err: unknown, fallback: string) => {
 const mpConnectionErrorText = (reason: string | null | undefined) =>
   reason === "canceled" ? "Autorização cancelada. Tente de novo quando quiser." : MP_CONNECT_FAILED_MESSAGE;
 
+/** Installed app version and build number (the build number changes with every EAS build). */
+const installedVersionLine = () =>
+  `${Application.nativeApplicationVersion ?? Constants.expoConfig?.version ?? "—"} (build ${
+    Application.nativeBuildVersion ?? Constants.expoConfig?.android?.versionCode ?? "—"
+  })`;
+
 /** Plain-language reason shown in the reading diagnostics (values come from the Android service). */
 const rideReasonText = (reason: string | null | undefined): string => {
   switch (reason) {
@@ -84,9 +91,9 @@ const rideReasonText = (reason: string | null | undefined): string => {
     case "tela sem texto":
       return "a tela do aplicativo não expõe texto para leitura.";
     case "pacote não cadastrado":
-      return "o aplicativo em uso ainda não está na lista de pacotes.";
+      return "pacote não reconhecido: o aplicativo em uso ainda não está na lista.";
     case "nenhuma janela lida":
-      return "nenhuma janela do aplicativo foi encontrada.";
+      return "nenhuma janela do aplicativo de motorista foi encontrada (janela errada).";
     default:
       return "ainda sem leitura desta tela.";
   }
@@ -1552,6 +1559,8 @@ const AccessibilityScreen = ({
 
   const lastCapture = accessibilityState?.lastCapture ?? null;
   const rideScreen = accessibilityState?.lastRideScreen ?? null;
+  const lastBubble = accessibilityState?.lastBubble ?? null;
+  const lastFocus = accessibilityState?.lastFocus ?? null;
   const serviceConnected = Boolean(accessibilityState?.serviceConnected);
   const bubbleShown = Boolean(accessibilityState?.bubbleShown);
   const unknownApps = (accessibilityState?.recentApps ?? [])
@@ -1569,6 +1578,9 @@ const AccessibilityScreen = ({
       appNameFromPackage(lastCapture.package) ??
       (lastCapture.package === "manual" ? "Botão flutuante" : lastCapture.package))
     : null;
+  const money = (value: number | string | null | undefined) =>
+    moneyFromCents(Math.round(Number(value ?? 0) * 100));
+  const supportedWindows = (rideScreen?.windows ?? []).filter((pkg) => appNameFromPackage(pkg));
 
   return (
     <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
@@ -1588,42 +1600,21 @@ const AccessibilityScreen = ({
           finalizar a corrida o Pix abre sozinho com o valor preenchido.
         </Text>
       </View>
+
       <Card style={styles.accessibilityCard}>
-        <View style={styles.accessibilityStatusRow}>
-          <View style={[styles.connectedDot, enabled && styles.connectedDotOn]} />
-          <Text style={styles.accessibilityCardTitle}>
-            {enabled ? "Leitura automática ligada" : "Leitura automática desligada"}
-          </Text>
-        </View>
-        <Text style={styles.accessibilityBody}>
-          {enabled
-            ? "O serviço está ativo no Android. Finalize a corrida no aplicativo de motorista que o Rápido Cash abre o Pix sozinho."
-            : "Ative o serviço em Configurações → Acessibilidade → Rápido Cash para o Pix abrir sozinho."}
-        </Text>
-        <Button
-          label={enabled ? "Ver nas configurações do Android" : "Religar leitura automática"}
-          icon="settings-outline"
-          variant={enabled ? "secondary" : "primary"}
-          onPress={openAccessibilitySettings}
-        />
-        <Button
-          label="Atualizar status"
-          icon="refresh-outline"
-          variant="secondary"
-          onPress={onRefreshAccessibility}
-        />
-      </Card>
-      <Card style={styles.accessibilityCard}>
-        <Text style={styles.accessibilityCardTitle}>Diagnóstico da leitura</Text>
+        <Text style={styles.accessibilityCardTitle}>1. Status</Text>
         <View style={styles.diagRow}>
-          <View style={[styles.connectedDot, enabled && serviceConnected && styles.connectedDotOn]} />
-          <Text style={styles.diagLabel}>Serviço de acessibilidade</Text>
+          <View style={[styles.connectedDot, enabled && styles.connectedDotOn]} />
+          <Text style={styles.diagLabel}>Acessibilidade</Text>
+          <Text style={styles.diagValue}>{enabled ? "Ligada" : "Desligada"}</Text>
+        </View>
+        <View style={styles.diagRow}>
+          <View
+            style={[styles.connectedDot, enabled && serviceConnected && styles.connectedDotOn]}
+          />
+          <Text style={styles.diagLabel}>Serviço conectado</Text>
           <Text style={styles.diagValue}>
-            {enabled
-              ? serviceConnected
-                ? "Ativo"
-                : "Ligado, parado"
-              : "Desligado"}
+            {!enabled ? "—" : serviceConnected ? "Sim" : "Não"}
           </Text>
         </View>
         <View style={styles.diagRow}>
@@ -1638,37 +1629,62 @@ const AccessibilityScreen = ({
           </Text>
         </View>
         <View style={styles.diagRow}>
-          <Icon name="phone-portrait-outline" size={14} color={COLORS.muted} />
-          <Text style={styles.diagLabel}>Último aplicativo detectado</Text>
-          <Text style={styles.diagValue} numberOfLines={2}>
-            {screenApp ?? "Nenhum ainda"}
-          </Text>
+          <Icon name="information-circle-outline" size={14} color={COLORS.muted} />
+          <Text style={styles.diagLabel}>Versão instalada</Text>
+          <Text style={styles.diagValue}>{installedVersionLine()}</Text>
         </View>
+        {!enabled ? (
+          <Text style={styles.accessibilityBody}>
+            Ative o serviço em Configurações → Acessibilidade → Rápido Cash para o Pix abrir
+            sozinho.
+          </Text>
+        ) : !serviceConnected ? (
+          <Text style={styles.accessibilityBody}>
+            A permissão está ligada, mas o serviço não respondeu. Desligue e ligue de novo em
+            Configurações → Acessibilidade → Rápido Cash.
+          </Text>
+        ) : null}
+        <Button
+          label={enabled ? "Ver nas configurações do Android" : "Religar leitura automática"}
+          icon="settings-outline"
+          variant={enabled ? "secondary" : "primary"}
+          onPress={openAccessibilitySettings}
+        />
+        <Button
+          label="Atualizar status"
+          icon="refresh-outline"
+          variant="secondary"
+          onPress={onRefreshAccessibility}
+        />
+      </Card>
+
+      <Card style={styles.accessibilityCard}>
+        <Text style={styles.accessibilityCardTitle}>2. Último aplicativo detectado</Text>
         <View style={styles.diagRow}>
-          <Icon name="cash-outline" size={14} color={COLORS.muted} />
-          <Text style={styles.diagLabel}>Último valor lido</Text>
-          <Text style={styles.diagValue}>
-            {lastCapture && captureHasAmount
-              ? moneyFromCents(Math.round(Number(lastCapture.amount) * 100))
-              : "Nenhum valor ainda"}
+          <Icon name="phone-portrait-outline" size={14} color={COLORS.muted} />
+          <Text style={styles.diagLabel}>Pacote</Text>
+          <Text style={styles.diagValue} numberOfLines={2}>
+            {lastFocus?.package ?? "Nenhum ainda"}
           </Text>
         </View>
         <View style={styles.diagRow}>
           <Icon name="time-outline" size={14} color={COLORS.muted} />
-          <Text style={styles.diagLabel}>Horário da última leitura</Text>
-          <Text style={styles.diagValue}>{lastCapture ? shortTime(lastCapture.time) : "—"}</Text>
+          <Text style={styles.diagLabel}>Horário</Text>
+          <Text style={styles.diagValue}>{lastFocus?.time ? shortTime(lastFocus.time) : "—"}</Text>
         </View>
-        <Text style={styles.accessibilityBody}>
-          {lastCapture
-            ? lastCapture.manual
-              ? captureHasAmount
-                ? `Botão flutuante: valor ${moneyFromCents(Math.round(Number(lastCapture.amount) * 100))} lido na tela do ${captureApp}.`
-                : "Botão flutuante: nenhum valor encontrado na tela, a cobrança abriu para digitar."
-              : `Pix aberto sozinho com ${moneyFromCents(Math.round(Number(lastCapture.amount) * 100))} · ${captureApp}.`
-            : "Nenhuma corrida lida ainda. Finalize uma corrida em um dos aplicativos ligados nos Ajustes ou toque no botão flutuante."}
-        </Text>
+      </Card>
+
+      <Card style={styles.accessibilityCard}>
+        <Text style={styles.accessibilityCardTitle}>3. Última tela final lida</Text>
         {rideScreen ? (
-          <View style={styles.diagDetail}>
+          <>
+            <View style={styles.diagRow}>
+              <Icon name="apps-outline" size={14} color={COLORS.muted} />
+              <Text style={styles.diagLabel}>Aplicativo</Text>
+              <Text style={styles.diagValue} numberOfLines={2}>
+                {screenApp}
+              </Text>
+            </View>
             <View style={styles.diagRow}>
               <Icon name="code-slash-outline" size={14} color={COLORS.muted} />
               <Text style={styles.diagLabel}>Pacote lido</Text>
@@ -1687,27 +1703,52 @@ const AccessibilityScreen = ({
             ) : null}
             <View style={styles.diagRow}>
               <Icon name="bookmark-outline" size={14} color={COLORS.muted} />
-              <Text style={styles.diagLabel}>Marcador final</Text>
+              <Text style={styles.diagLabel}>Marcador encontrado</Text>
               <Text style={styles.diagValue} numberOfLines={2}>
-                {rideScreen.marker ?? "Não encontrado"}
+                {rideScreen.marker ?? "Nenhum"}
               </Text>
             </View>
             <View style={styles.diagRow}>
               <Icon name="list-outline" size={14} color={COLORS.muted} />
-              <Text style={styles.diagLabel}>Valores na tela</Text>
+              <Text style={styles.diagLabel}>Valores achados na tela</Text>
               <Text style={styles.diagValue} numberOfLines={3}>
                 {rideScreen.amounts.length > 0
-                  ? rideScreen.amounts
-                      .map((value) => moneyFromCents(Math.round(Number(value) * 100)))
-                      .join(", ")
+                  ? rideScreen.amounts.map((value) => money(value)).join(", ")
                   : "Nenhum"}
               </Text>
             </View>
-            <Text style={styles.accessibilityBody}>
-              Última tela de {screenApp ?? rideScreen.package}: {rideReasonText(rideScreen.reason)} ({" "}
-              {shortTime(rideScreen.time)})
-            </Text>
-          </View>
+            <View style={styles.diagRow}>
+              <Icon name="time-outline" size={14} color={COLORS.muted} />
+              <Text style={styles.diagLabel}>Horário</Text>
+              <Text style={styles.diagValue}>{shortTime(rideScreen.time)}</Text>
+            </View>
+          </>
+        ) : (
+          <Text style={styles.accessibilityBody}>
+            Nenhuma tela de aplicativo de motorista lida ainda. Finalize uma corrida ou abra o
+            aplicativo de motorista com a leitura ligada.
+          </Text>
+        )}
+      </Card>
+
+      <Card style={styles.accessibilityCard}>
+        <Text style={styles.accessibilityCardTitle}>4. Motivo da última leitura</Text>
+        <Text style={styles.accessibilityBody}>
+          {rideScreen ? rideReasonText(rideScreen.reason) : "Ainda sem leitura desta tela."}
+        </Text>
+        {rideScreen && supportedWindows.length > 0 && !appNameFromPackage(rideScreen.package) ? (
+          <Text style={styles.accessibilityBody}>
+            Janela errada: o aplicativo de motorista estava na tela, mas a janela lida foi {rideScreen.package}.
+          </Text>
+        ) : null}
+        {lastCapture ? (
+          <Text style={styles.accessibilityBody}>
+            {lastCapture.manual
+              ? captureHasAmount
+                ? `Botão flutuante: valor ${money(lastCapture.amount)} lido na tela do ${captureApp}.`
+                : "Botão flutuante: nenhum valor encontrado na tela, a cobrança abriu para digitar."
+              : `Pix aberto sozinho com ${money(lastCapture.amount)} · ${captureApp}.`}
+          </Text>
         ) : null}
         {unknownApps.length > 0 ? (
           <Text style={styles.accessibilityBody}>
@@ -1716,27 +1757,36 @@ const AccessibilityScreen = ({
           </Text>
         ) : null}
       </Card>
+
       <Card style={styles.accessibilityCard}>
-        <Text style={styles.accessibilityCardTitle}>O que será lido</Text>
-        <View style={styles.accessibilityBullet}>
-          <Icon name="checkmark-circle-outline" size={17} color={COLORS.green} />
-          <Text style={styles.accessibilityBulletText}>
-            Somente o texto do valor final da corrida.
-          </Text>
-        </View>
-        <View style={styles.accessibilityBullet}>
-          <Icon name="checkmark-circle-outline" size={17} color={COLORS.green} />
-          <Text style={styles.accessibilityBulletText}>
-            Apenas para preencher a cobrança Pix automaticamente.
-          </Text>
-        </View>
-        <View style={styles.accessibilityBullet}>
-          <Icon name="close-circle-outline" size={17} color={COLORS.red} />
-          <Text style={styles.accessibilityBulletText}>
-            Não lê mensagens, contatos, localização, senhas ou outros conteúdos.
-          </Text>
-        </View>
+        <Text style={styles.accessibilityCardTitle}>5. Última captura do botão flutuante</Text>
+        {lastBubble ? (
+          <>
+            <View style={styles.diagRow}>
+              <Icon name="code-slash-outline" size={14} color={COLORS.muted} />
+              <Text style={styles.diagLabel}>Pacote</Text>
+              <Text style={styles.diagValue} numberOfLines={2}>
+                {lastBubble.package ?? "Nenhum"}
+              </Text>
+            </View>
+            <View style={styles.diagRow}>
+              <Icon name="cash-outline" size={14} color={COLORS.muted} />
+              <Text style={styles.diagLabel}>Valor lido</Text>
+              <Text style={styles.diagValue}>
+                {lastBubble.hasAmount && lastBubble.amount ? money(lastBubble.amount) : "Sem valor"}
+              </Text>
+            </View>
+            <View style={styles.diagRow}>
+              <Icon name="time-outline" size={14} color={COLORS.muted} />
+              <Text style={styles.diagLabel}>Horário</Text>
+              <Text style={styles.diagValue}>{shortTime(lastBubble.time)}</Text>
+            </View>
+          </>
+        ) : (
+          <Text style={styles.accessibilityBody}>O botão flutuante ainda não foi tocado.</Text>
+        )}
       </Card>
+
       <Card style={styles.accessibilityCard}>
         <Text style={styles.accessibilityCardTitle}>Manter funcionando sempre</Text>
         <Text style={styles.accessibilityBody}>
@@ -1759,8 +1809,29 @@ const AccessibilityScreen = ({
           label="Liberar notificação"
           icon="notifications-outline"
           variant="secondary"
-          onPress={() => openNotificationSettings()}
+          onPress={openNotificationSettings}
         />
+      </Card>
+      <Card style={styles.accessibilityCard}>
+        <Text style={styles.accessibilityCardTitle}>O que será lido</Text>
+        <View style={styles.accessibilityBullet}>
+          <Icon name="checkmark-circle-outline" size={17} color={COLORS.green} />
+          <Text style={styles.accessibilityBulletText}>
+            Somente o texto do valor final da corrida.
+          </Text>
+        </View>
+        <View style={styles.accessibilityBullet}>
+          <Icon name="checkmark-circle-outline" size={17} color={COLORS.green} />
+          <Text style={styles.accessibilityBulletText}>
+            Apenas para preencher a cobrança Pix automaticamente.
+          </Text>
+        </View>
+        <View style={styles.accessibilityBullet}>
+          <Icon name="close-circle-outline" size={17} color={COLORS.red} />
+          <Text style={styles.accessibilityBulletText}>
+            Não lê mensagens, contatos, localização, senhas ou outros conteúdos.
+          </Text>
+        </View>
       </Card>
       <Card style={styles.accessibilityCard}>
         <Text style={styles.accessibilityCardTitle}>Você continua no controle</Text>
@@ -1974,7 +2045,9 @@ const SettingsScreen = ({
   mpActionPending,
   workApps,
   onToggleWorkApp,
+  accessibilityState,
 }: {
+  accessibilityState: AccessibilityState | null;
   go: (screen: ScreenName) => void;
   userName: string | null;
   userEmail: string | null;
@@ -1997,6 +2070,16 @@ const SettingsScreen = ({
   onToggleWorkApp: (appName: string) => void;
 }) => {
   const connected = Boolean(mpStatus?.connected);
+  const readingEnabled = Boolean(accessibilityState?.enabled);
+  const readingConnected = Boolean(accessibilityState?.serviceConnected);
+  const lastReadingTime = accessibilityState?.lastCapture?.time ?? accessibilityState?.lastRideScreen?.time;
+  const readingSummary = !readingEnabled
+    ? "Desligada"
+    : !readingConnected
+      ? "Ligada, serviço parado"
+      : lastReadingTime
+        ? `Ativa · última leitura ${new Date(lastReadingTime).toLocaleTimeString("pt-BR", { timeStyle: "short" })}`
+        : "Ativa · nenhuma leitura ainda";
 
   return (
     <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
@@ -2093,6 +2176,14 @@ const SettingsScreen = ({
           <Text style={styles.accessibilitySettingSubtitle}>
             Ler o valor final e abrir o Pix sozinho
           </Text>
+          <Text
+            style={[
+              styles.accessibilitySettingSubtitle,
+              { color: readingEnabled && readingConnected ? COLORS.green : COLORS.muted, marginTop: 2 },
+            ]}
+          >
+            {readingSummary}
+          </Text>
         </View>
         <Icon name="chevron-forward" size={19} color={COLORS.muted} />
       </Pressable>
@@ -2115,6 +2206,8 @@ const SettingsScreen = ({
           cobranças Pix dinâmicas no Rápido Cash.
         </Text>
       </Card>
+
+      <Text style={styles.centerHint}>Rápido Cash · versão {installedVersionLine()}</Text>
     </ScrollView>
   );
 };
@@ -2579,6 +2672,7 @@ export default function HomeScreen() {
             mpActionPending={mpActionPending}
             workApps={workApps}
             onToggleWorkApp={handleToggleWorkApp}
+            accessibilityState={accessibilityState}
           />
         );
       case "accessibility":

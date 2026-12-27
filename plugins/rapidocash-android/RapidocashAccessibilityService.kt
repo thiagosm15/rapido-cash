@@ -34,6 +34,7 @@ class RapidocashAccessibilityService : AccessibilityService() {
         const val KEY_LAST_SEEN = "last_seen"
         const val KEY_LAST_RIDE_SCREEN = "last_ride_screen"
         const val KEY_LAST_FOCUS = "last_focus"
+        const val KEY_LAST_BUBBLE = "last_bubble"
 
         const val REASON_CAPTURED = "capturado"
         const val REASON_READING = "lendo"
@@ -388,6 +389,7 @@ class RapidocashAccessibilityService : AccessibilityService() {
         }
         val amountParam = amount?.let { String.format(Locale.US, "%.2f", it) }
         saveCapture(pkg ?: "manual", amountParam ?: "0.00", marker ?: "manual", amountParam != null, true)
+        saveBubbleCapture(pkg, amountParam, marker, reason, screen.windows)
         val uri = Uri.Builder()
             .scheme(SCHEME)
             .authority("capture")
@@ -550,6 +552,32 @@ class RapidocashAccessibilityService : AccessibilityService() {
             .put("manual", manual)
             .put("time", System.currentTimeMillis())
         readPrefs(this).edit().putString(KEY_LAST_CAPTURE, payload.toString()).apply()
+    }
+
+    /** Last floating button tap: package read, value (or none), reason and time. */
+    private fun saveBubbleCapture(
+        sourcePackage: String?,
+        amount: String?,
+        marker: String?,
+        reason: String,
+        windows: List<String>,
+    ) {
+        try {
+            val windowList = JSONArray()
+            windows.forEachIndexed { index, pkg -> windowList.put(index, pkg) }
+            val payload = JSONObject()
+                .put("package", sourcePackage ?: JSONObject.NULL)
+                .put("app", appNameFor(sourcePackage) ?: JSONObject.NULL)
+                .put("amount", amount ?: JSONObject.NULL)
+                .put("marker", marker ?: JSONObject.NULL)
+                .put("hasAmount", amount != null)
+                .put("reason", reason)
+                .put("windows", windowList)
+                .put("time", System.currentTimeMillis())
+            readPrefs(this).edit().putString(KEY_LAST_BUBBLE, payload.toString()).apply()
+        } catch (_: Exception) {
+            // Diagnosis is best effort only.
+        }
     }
 
     private fun openRapidoCash(uri: Uri) {
